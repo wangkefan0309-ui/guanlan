@@ -141,6 +141,11 @@ export function createSourceServer(options: { directory: string; token: string; 
 function json(response: ServerResponse, status: number, value: unknown): void { response.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8' }); response.end(JSON.stringify(value)); }
 async function readJson(request: IncomingMessage): Promise<unknown> {
   let size = 0; const chunks: Buffer[] = [];
-  for await (const chunk of request) { size += chunk.length; if (size > 40_000_000) throw new Error('请求超过 40 MB'); chunks.push(chunk); }
+  for await (const chunk of request) {
+    if (!Buffer.isBuffer(chunk)) throw new Error('请求正文格式无效');
+    size += chunk.length;
+    if (size > 40_000_000) throw new Error('请求超过 40 MB');
+    chunks.push(chunk);
+  }
   return JSON.parse(Buffer.concat(chunks).toString('utf8'));
 }

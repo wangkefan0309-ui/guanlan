@@ -233,7 +233,14 @@ export class SubscriptionCollector {
           signal.throwIfAborted();
           const youtube=this.dependencies.readYoutubePage??(!this.dependencies.readFeed?fetchYoutubePageFeed:undefined);
           if(config.platform==='youtube'&&youtube&&config.feedUrl===`https://www.youtube.com/feeds/videos.xml?channel_id=${config.accountId}`){
-            try{const recovered=await youtube(config.accountId!,signal,scope);if(recovered.originalJson)recovered.originalJson=JSON.stringify({primaryIssue:error instanceof Error?error.message:'读取失败',apiIssue:apiIssue||undefined,publicPage:JSON.parse(recovered.originalJson)});return recovered;}catch(fallback){throw Error(`YouTube 更新检查暂时失败，已保留旧材料${apiIssue?`；官方接口：${apiIssue}`:''}；RSS：${error instanceof Error?error.message:'读取失败'}；主页备用：${fallback instanceof Error?fallback.message:'读取失败'}`);}
+            try {
+              const recovered=await youtube(config.accountId!,signal,scope);
+              if(recovered.originalJson){
+                const publicPage:unknown=JSON.parse(recovered.originalJson);
+                recovered.originalJson=JSON.stringify({primaryIssue:error instanceof Error?error.message:'读取失败',apiIssue:apiIssue||undefined,publicPage});
+              }
+              return recovered;
+            }catch(fallback){throw Error(`YouTube 更新检查暂时失败，已保留旧材料${apiIssue?`；官方接口：${apiIssue}`:''}；RSS：${error instanceof Error?error.message:'读取失败'}；主页备用：${fallback instanceof Error?fallback.message:'读取失败'}`);}
           }
           if (config.platform !== 'bilibili' || !this.browserRead) throw error;
           return this.browserRead(config.accountId!, signal);

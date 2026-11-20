@@ -4,6 +4,7 @@ import type { Material, FileStore } from '../core/model';
 import { createReadStream } from 'node:fs';
 import { StringDecoder } from 'node:string_decoder';
 import { resolve } from 'node:path';
+import { asRecord } from '../core/structured';
 
 const entrySchema=z.object({seq:z.number().int().positive(),version:z.string().min(1).max(200),material:materialSchema}).strict();
 type Entry=z.infer<typeof entrySchema>;
@@ -17,7 +18,18 @@ export async function* legacyLedger(chunks:AsyncIterable<string>):AsyncGenerator
  let prefix='',record='',tail='',depth=0,quoted=false,escaped=false,started=false,ended=false,expectRecord=true,afterComma=false;
  let instance='';
  for await(const chunk of chunks){let recordStart=depth?0:-1;for(let offset=0;offset<chunk.length;offset++){const char=chunk[offset]!;
-  if(!started){prefix+=char;if(prefix.length>16384)throw new Error('旧账本头部无效');if(char==='['&&!quoted){const header=JSON.parse(prefix.slice(0,-1)+'[]}');if(typeof header.instance!=='string'||!header.instance||!Array.isArray(header.entries)||Object.keys(header).some(k=>!['instance','entries'].includes(k)))throw new Error('旧账本头部无效');instance=header.instance;started=true;yield {instance};}else if(quoted){if(escaped)escaped=false;else if(char==='\\')escaped=true;else if(char==='"')quoted=false;}else if(char==='"')quoted=true;continue;}
+  if(!started){
+    prefix+=char;
+    if(prefix.length>16384)throw new Error('旧账本头部无效');
+    if(char==='['&&!quoted){
+      const header=asRecord(JSON.parse(prefix.slice(0,-1)+'[]}'));
+      if(typeof header?.instance!=='string'||!header.instance||!Array.isArray(header.entries)||Object.keys(header).some(key=>!['instance','entries'].includes(key)))throw new Error('旧账本头部无效');
+      instance=header.instance;started=true;yield {instance};
+    }else if(quoted){
+      if(escaped)escaped=false;else if(char==='\\')escaped=true;else if(char==='"')quoted=false;
+    }else if(char==='"')quoted=true;
+    continue;
+  }
   if(ended){tail+=char;if(tail.length>16384)throw new Error('旧账本尾部无效');continue;}
   if(!depth){if(/\s/.test(char))continue;if(char===']'){if(afterComma)throw new Error('旧账本尾逗号无效');ended=true;continue;}if(!expectRecord&&char===','){expectRecord=true;afterComma=true;continue;}if(!expectRecord||char!=='{')throw new Error('旧账本条目无效');depth=1;recordStart=offset;quoted=false;escaped=false;continue;}
   if(record.length+offset-recordStart>60_000_000)throw new Error('单份材料超出账本上限');

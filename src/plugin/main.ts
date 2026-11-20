@@ -85,7 +85,10 @@ export default class SourceWorkbench extends Plugin implements WorkbenchHost {
   private knowledgeFor(root:string) { let pipeline=this.knowledgeLibraries.get(root);if(!pipeline){pipeline=new KnowledgePipeline(this.store(root),root);this.knowledgeLibraries.set(root,pipeline);}return pipeline; }
   private get claudian(){
     return this.claudianBridge??=new ClaudianBridge(this.app,{
-      load:async()=>{const path=`${this.app.vault.configDir}/plugins/${this.manifest.id}/claudian-compatibility.json`;return await this.app.vault.adapter.exists(path)?JSON.parse(await this.app.vault.adapter.read(path)):null;},
+      load:async():Promise<unknown>=>{
+        const path=`${this.app.vault.configDir}/plugins/${this.manifest.id}/claudian-compatibility.json`;
+        return await this.app.vault.adapter.exists(path)?JSON.parse(await this.app.vault.adapter.read(path)):null;
+      },
       save:async receipt=>{await this.app.vault.adapter.write(`${this.app.vault.configDir}/plugins/${this.manifest.id}/claudian-compatibility.json`,JSON.stringify(receipt,null,2));},
     });
   }
@@ -224,12 +227,13 @@ export default class SourceWorkbench extends Plugin implements WorkbenchHost {
   }
   async discoverSearch(settings: Settings, materials: ReadingItem[] = [], excluded = new Set<string>()) {
     const empty = (warning: string) => searchResultSchema.parse({ candidates: [], snapshots: [], warnings: warning ? [warning] : [], credits: 0 });
-    const web = settings.searchProvider==='deepseek-web' ? this.searchDeepseek(settings) : this.service('/v1/exploration/search',{provider:settings.searchProvider,queries:settings.searchQueries.split('\n'),key:settings.searchProvider==='tavily'?settings.searchKey:''},settings).then(searchResultSchema.parse);
-    const x = !settings.xEnabled ? Promise.resolve(empty('')) : !settings.serviceToken ? Promise.resolve(empty('X热门帖未接通：请先连接本机材料服务')) : settings.xProvider === 'free' ? this.service('/v1/exploration/x/free/search',{topics:settings.discoveryTopics},settings).then(searchResultSchema.parse) : !settings.socialDataKey ? Promise.resolve(empty('SocialData未配置Key，其他发现渠道继续运行')) : this.service('/v1/exploration/x/search',{key:settings.socialDataKey,topics:settings.discoveryTopics},settings).then(searchResultSchema.parse);
+    const parseSearchResult = (value: unknown) => searchResultSchema.parse(value);
+    const web = settings.searchProvider==='deepseek-web' ? this.searchDeepseek(settings) : this.service('/v1/exploration/search',{provider:settings.searchProvider,queries:settings.searchQueries.split('\n'),key:settings.searchProvider==='tavily'?settings.searchKey:''},settings).then(parseSearchResult);
+    const x = !settings.xEnabled ? Promise.resolve(empty('')) : !settings.serviceToken ? Promise.resolve(empty('X热门帖未接通：请先连接本机材料服务')) : settings.xProvider === 'free' ? this.service('/v1/exploration/x/free/search',{topics:settings.discoveryTopics},settings).then(parseSearchResult) : !settings.socialDataKey ? Promise.resolve(empty('SocialData未配置Key，其他发现渠道继续运行')) : this.service('/v1/exploration/x/search',{key:settings.socialDataKey,topics:settings.discoveryTopics},settings).then(parseSearchResult);
     const results=await Promise.allSettled([web,x]);
     const reason = (error: unknown) => { let message = friendlyError(error); for (const secret of [settings.guideKey, settings.searchKey, settings.serviceToken]) if (secret) message = message.split(secret).join('<REDACTED>'); return message.slice(0, 220); };
-    const first=results[0]!.status==='fulfilled'?results[0]!.value:empty(`主要检索渠道未完成：${reason(results[0]!.reason)}；本日不重发该检索`);
-    const second=results[1]!.status==='fulfilled'?results[1]!.value:empty('X搜索或回执保存未完成；本日不重发，请查看X连接状态');
+    const first=results[0].status==='fulfilled'?results[0].value:empty(`主要检索渠道未完成：${reason(results[0].reason)}；本日不重发该检索`);
+    const second=results[1].status==='fulfilled'?results[1].value:empty('X搜索或回执保存未完成；本日不重发，请查看X连接状态');
     const enrichedX=second.candidates.some(item=>item.contentLinks?.some(link=>link.kind==='article'))?await this.enrichSearch(second,settings):second;
     const combined = mergeExplorationSearch(first,enrichedX);
     const supplemental = await subscriptionDiscoveryCandidates(materials, settings.discoveryTopics, new Date(), excluded);
