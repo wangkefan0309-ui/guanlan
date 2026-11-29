@@ -1,4 +1,4 @@
-import { describe,it,expect } from 'vitest';
+import { describe,it,expect,vi } from 'vitest';
 import { ClaudianBridge, type ClaudianVerificationStore } from '../src/plugin/claudian';
 import { KnowledgePipeline } from '../src/core/knowledge';
 import { ReadingLibrary } from '../src/core/library';
@@ -54,6 +54,64 @@ describe('Claudian 适配的用户体验与失败恢复',()=>{
  });
  it('未选择直接归纳的旧材料仍默认等待讨论',async()=>{
   const s=await setup();await s.bridge.open(s.pipeline,s.item);expect(s.tab.state.messages[0].content).toContain('默认完成讨论底稿');expect((await s.pipeline.receipt(s.item))?.wikiSubmittedAt).toBeUndefined();
+ });
+ it('会话列表或条目标识损坏时停止接续，不能把正在运行的任务当成空列表', async () => {
+  for (const invalid of [null, { items: [{ id: 'running' }] }, [{ title: '运行中' }], [{ id: '' }]]) {
+   const s = await setup();
+   s.conversations.push({ id: 'running', linkedContentPath: '09_测试/知识接续/other.md' });
+   s.plugin.chatHost.conversationLifecycle.isRunning = (id: string) => id === 'running';
+   s.plugin.chatHost.getConversationList = () => invalid;
+   await expect(s.bridge.open(s.pipeline, s.item)).rejects.toThrow('会话列表');
+   expect(s.counts()).toEqual({ sent: 0, created: 0 });
+   expect((await s.pipeline.receipt(s.item))?.submittedAt).toBeUndefined();
+  }
+ });
+ it('后台没有会话接口时激活视图，再核对正在运行的 RAW 任务', async () => {
+  const s = await setup(), view = s.plugin.views.getView();
+  let opened = 0;
+  delete s.plugin.chatHost;
+  s.plugin.views.getView = () => opened ? view : null;
+  s.plugin.views.activateView = async () => { opened++; };
+  s.conversations.push({ id: 'running', linkedContentPath: '09_测试/知识接续/other.md' });
+  view.plugin.conversationLifecycle.isRunning = (id: string) => id === 'running';
+  expect(await s.bridge.open(s.pipeline, s.item)).toContain('队列');
+  expect(opened).toBe(1);
+  expect(s.counts()).toEqual({ sent: 0, created: 0 });
+ });
+ it('提交意图落盘期间切换聊天页，两个聊天都不会追加或发送指令', async () => {
+  const s = await setup(), view = s.plugin.views.getView();
+  const append = vi.spyOn(view, 'appendToActiveInput');
+  const mark = s.pipeline.markSubmitted.bind(s.pipeline);
+  s.pipeline.markSubmitted = async (...args) => {
+   const receipt = await mark(...args);
+   s.tab.conversationId = 'user-chat';
+   s.setDraft('另一页正在编辑');
+   return receipt;
+  };
+  await expect(s.bridge.open(s.pipeline, s.item)).rejects.toThrow('聊天页');
+  expect(append).not.toHaveBeenCalled();
+  expect(s.counts().sent).toBe(0);
+  expect(s.tab.controllers.drafts.capture().content).toBe('另一页正在编辑');
+  expect((await s.pipeline.receipt(s.item))?.submittedAt).toBeTruthy();
+  await new ClaudianBridge(s.app).open(s.pipeline, s.item, true);
+  expect(s.counts().sent).toBe(0);
+ });
+ it('追加 Wiki 意图落盘期间输入新草稿，保留原文和已保存意图', async () => {
+  const s = await setup();
+  await s.bridge.open(s.pipeline, s.item);
+  const append = vi.spyOn(s.plugin.views.getView(), 'appendToActiveInput');
+  const mark = s.pipeline.markWikiSubmitted.bind(s.pipeline);
+  s.pipeline.markWikiSubmitted = async (...args) => {
+   const receipt = await mark(...args);
+   s.setDraft('我刚写的内容');
+   return receipt;
+  };
+  await expect(s.bridge.open(s.pipeline, s.item, false, 'direct-wiki')).rejects.toThrow('草稿');
+  expect(append).not.toHaveBeenCalled();
+  expect(s.tab.controllers.drafts.capture().content).toBe('我刚写的内容');
+  expect((await s.pipeline.receipt(s.item))?.wikiSubmittedAt).toBeTruthy();
+  await new ClaudianBridge(s.app).open(s.pipeline, s.item, true);
+  expect(s.counts().sent).toBe(1);
  });
  it('用户明确跨会话恢复保留旧会话，只发送只读恢复指令，重复点击不复制任务',async()=>{const s=await setup();await s.bridge.open(s.pipeline,s.item);const old=(await s.pipeline.receipt(s.item))!.conversationId;await Promise.all([s.bridge.recover(s.pipeline,s.item),s.bridge.recover(s.pipeline,s.item)]);const receipt=(await s.pipeline.receipt(s.item))!;expect(receipt.previousConversationId).toBe(old);expect(receipt.conversationId).not.toBe(old);expect(receipt.recovery).toBe(true);expect(s.counts()).toEqual({sent:2,created:2});expect(s.tab.state.messages.at(-1).content).toContain('不重新摄入');expect(s.conversations.some(c=>c.id===old)).toBe(true);});
  it('自动出队不切走正在写草稿或接收回复的聊天，空闲后恢复且只提交一次',async()=>{const s=await setup();await s.pipeline.prepare(s.item);await s.pipeline.markQueued(s.item);s.tab.conversationId='user-chat';s.setDraft('还没有写完的问题');expect(await s.bridge.open(s.pipeline,s.item,true)).toContain('仍在排队');expect(s.counts()).toEqual({sent:0,created:0});expect(s.tab.conversationId).toBe('user-chat');s.setDraft('');s.tab.state.isStreaming=true;expect(await s.bridge.open(s.pipeline,s.item,true)).toContain('仍在排队');expect(s.counts().created).toBe(0);s.tab.state.isStreaming=false;await new ClaudianBridge(s.app).open(s.pipeline,s.item,true);expect(s.counts()).toEqual({sent:1,created:1});});
