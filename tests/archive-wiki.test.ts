@@ -213,6 +213,26 @@ describe('Current Wiki delivery on disk', () => {
     }
   });
 
+  it('checks structured coverage and an annotated citation against its heading, paragraph and line', async () => {
+    const { status, vault, agent, dossier } = await completedDelivery();
+    const citation = { ...dossier.evidence[0]!, anchor: heading + ' / paragraph opening: The second reading / original line 3' };
+    const record = { ...dossier, evidence: [citation], coverage: { status: 'full' }, unresolved: undefined, unresolvedQuestions: [{ question: 'How repeatable is the reading?' }] };
+    await vault.write(agent, JSON.stringify(record));
+    expect((await status()).label).toBe('Wiki 已归纳');
+    for (const invalid of [
+      { ...record, coverage: { status: 'partial' } },
+      { ...record, unresolvedQuestions: [{ question: '' }] },
+      ...[
+        citation.anchor.replace(heading, 'Elsewhere'),
+        citation.anchor.replace('The second reading', 'Some other text'),
+        citation.anchor.replace('line 3', 'line 5'),
+      ].map(anchor => ({ ...record, evidence: [{ ...citation, anchor }] })),
+    ]) {
+      await vault.write(agent, JSON.stringify(invalid));
+      expect((await status()).label).toBe('接续需检查');
+    }
+  });
+
   it('requires each integrated topic to link to both its source record and reader edition', async () => {
     const { status, vault, topic, record, reader, receipt } = await completedDelivery();
     for (const text of [
