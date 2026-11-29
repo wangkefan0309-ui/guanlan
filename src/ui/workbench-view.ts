@@ -32,7 +32,11 @@ function el<K extends keyof HTMLElementTagNameMap>(tag: K, cls = '', text = ''):
   const node = document.createElement(tag); node.className = cls; node.textContent = text; return node;
 }
 function button(text: string, action: () => void, cls = 'sw-button') {
-  const node = el('button', cls, text); node.type = 'button';node.dataset.focusKey=`${cls}:${text}`; node.addEventListener('click', action); return node;
+  const node = el('button', cls, text);
+  node.type = 'button';
+  node.dataset.focusKey = `${cls}:${text}`;
+  node.addEventListener('click', () => { if (node.closest('.sw-root')) action(); });
+  return node;
 }
 function disclosure(label: string, cls = '') {
   const node = el('details', `sw-disclosure ${cls}`); node.append(el('summary', '', label)); return node;
@@ -46,6 +50,14 @@ function select(label: string, entries: [string, string][], value: string) {
 function readingItemSnapshot({ body: _body, ...state }: ReadingItem) {
   // The material version already identifies the body. Mutable reading state still needs comparison.
   return state;
+}
+
+function relatedRecommendations({ candidate, entry, run }: ExplorationRecommendation) {
+  if (!entry.event) return [];
+  return run.entries.filter(other => other.id !== entry.id && other.event === entry.event).slice(0, 3).flatMap(other => {
+    const related = run.search?.candidates.find(value => value.id === other.id);
+    return related && related.url !== candidate.url ? [{ url: related.url, title: related.title }] : [];
+  });
 }
 
 export class Workbench {
@@ -102,14 +114,45 @@ export class Workbench {
   private expanded = new Set<string>();
 
   constructor(private root: HTMLElement, private host: WorkbenchHost) {
-    root.classList.add('sw-root');const loading=el('div','sw-loading');loading.setAttribute('role','status');loading.append(el('h2','','正在读取已保存材料…'),el('p','sw-muted','原件、阅读进度和推荐记录正在加载。'));root.replaceChildren(loading);
+    root.classList.add('sw-root');
+    this.showLoading();
     root.addEventListener('pointerdown',this.holdPointer,true);
     root.addEventListener('keydown', this.cancelDelete);
     window.addEventListener('pointerup',this.releasePointer,true);window.addEventListener('pointercancel',this.releasePointer,true);
   }
 
+  private showLoading() {
+    const loading = el('div', 'sw-loading');
+    loading.setAttribute('role', 'status');
+    loading.append(el('h2', '', '正在读取已保存材料…'), el('p', 'sw-muted', '原件、阅读进度和推荐记录正在加载。'));
+    delete this.root.dataset.libraryRoot;
+    this.root.setAttribute('aria-busy', 'true');
+    this.root.replaceChildren(loading);
+  }
+
   refresh(): Promise<void> {
     if(this.disposed)return Promise.resolve();
+    if (this.renderedLibrary && this.renderedLibrary !== this.host.library) {
+      this.renderedLibrary = undefined;
+      this.renderedSnapshot = '';
+      this.pointerHeld = false;
+      this.deferredRefresh = false;
+      this.historyDate = this.updateDate = this.explorationDate = beijingDate();
+      this.followingHistoryToday = this.followingToday = this.followingExploreToday = true;
+      this.updateCalendar = { open: false, month: '' };
+      this.explorationCalendar = { open: false, month: '' };
+      this.selected = null;
+      this.confirmingTrash = null;
+      this.batchMode = false;
+      this.batchIds.clear();
+      this.readingOffset = 0;
+      this.query = this.archiveQuery = this.category = this.source = '';
+      this.expanded.clear();
+      this.expandedSources.clear();
+      this.message = '';
+      this.messageError = false;
+      this.showLoading();
+    }
     this.refreshRequested=true;++this.generation;
     if(this.refreshTask)return this.refreshTask;
     this.refreshTask=(async()=>{while(this.refreshRequested&&!this.disposed){this.refreshRequested=false;await this.refreshOnce();}})().finally(()=>{this.refreshTask=undefined;});
@@ -141,11 +184,6 @@ export class Workbench {
         historyArchive = await this.host.readHistoryHighlights?.(library, exploration.filter(item => item.run.date === beijingDate()).map(item => item.candidate.url), historyOptions) ?? historyArchive;
       } catch (error) { historyWarning = this.error(error); if (this.renderedLibrary === library) historyArchive = { ...this.historyArchive, date: beijingDate() }; }
       if (this.disposed || generation !== this.generation || library !== this.host.library) return;
-      if (this.renderedLibrary && this.renderedLibrary !== library) {
-        this.historyDate = beijingDate(); this.followingHistoryToday = true;
-        this.trash = []; this.batchIds.clear(); this.batchMode = false; this.confirmingTrash = null;
-        this.selected = null; this.query = ''; this.archiveQuery = ''; this.category = ''; this.source = ''; this.expanded.clear();this.expandedSources.clear(); this.message = ''; this.messageError = false;this.explorationDate=beijingDate();this.followingExploreToday=true;this.updateDate=beijingDate();this.followingToday=true;this.updateCalendar={open:false,month:''};this.explorationCalendar={open:false,month:''};
-      }
       this.renderedLibrary = library;
       this.historyArchive = historyArchive; this.historyWarning = historyWarning;
       if (this.followingHistoryToday) this.historyDate = historyArchive.date;
@@ -156,6 +194,7 @@ export class Workbench {
       if (snapshot !== this.renderedSnapshot) { if(this.pointerHeld)this.deferredRefresh=true;else{this.render(snapshot);} }
     } catch (error) {
       if (this.disposed || generation !== this.generation || library !== this.host.library) return;
+      this.renderedLibrary = library;
       this.trash = []; this.batchIds.clear(); this.confirmingTrash = null;
       this.historyArchive = { date: beijingDate(), days: [], remainingCount: 0, rotatedCount: 0 }; this.historyWarning = '';
       this.items = []; this.knowledge.clear(); this.exploration = [];this.explorationDays=[];this.readWarning=''; this.conflicts = []; this.dailyPlan = makeDailyPlan([]);
@@ -165,16 +204,24 @@ export class Workbench {
   dispose() { this.disposed = true; ++this.generation;this.root.removeEventListener('pointerdown',this.holdPointer,true);this.root.removeEventListener('keydown',this.cancelDelete);window.removeEventListener('pointerup',this.releasePointer,true);window.removeEventListener('pointercancel',this.releasePointer,true);this.root.replaceChildren(); }
   private error(error: unknown) { return error instanceof Error ? error.message : '操作失败，请检查连接或本地文件'; }
   private snapshot() {
+    const picks = this.dailyPlan.picks.map(({ item, ...pick }) => ({ ...pick, item: readingItemSnapshot(item) }));
+    const exploration = this.exploration.map(recommendation => {
+      const { candidate, entry, run } = recommendation;
+      return { candidate, entry, runId: run.id, date: run.date, path: run.path, related: relatedRecommendations(recommendation) };
+    });
     return JSON.stringify({ root: this.host.library.root, page: this.page, update: this.updateFilter, date:this.updateDate,exploreDate:this.explorationDate, scope:this.host.collectionScope,catchupDays:this.host.catchupDays,started:this.host.collectionStartedAt, reading: this.readingFilter, lane: this.lane, history: this.history,
       items: this.items.map(readingItemSnapshot), trash: this.trash.map(({ item, deletedAt }) => ({ item: readingItemSnapshot(item), deletedAt })),
-      batch: [...this.batchIds], batchMode: this.batchMode, confirmingTrash: this.confirmingTrash, knowledge: [...this.knowledge], conflicts: this.conflicts, plan: this.dailyPlan, exploration: this.exploration,explorationDays:this.explorationDays,readWarning:this.readWarning, historyArchive:this.historyArchive,historyDate:this.historyDate,historyWarning:this.historyWarning,
+      batch: [...this.batchIds], batchMode: this.batchMode, confirmingTrash: this.confirmingTrash, knowledge: [...this.knowledge], conflicts: this.conflicts, plan: { ...this.dailyPlan, picks }, exploration, explorationDays:this.explorationDays,readWarning:this.readWarning, historyArchive:this.historyArchive,historyDate:this.historyDate,historyWarning:this.historyWarning,
       sources: this.host.sources, categories: this.host.categories, message: this.message, error: this.messageError, busy: this.busy,
       claudian: this.host.claudianReason, configuration: this.host.configurationIssue, sync: this.host.syncSummary, subscriptions: this.host.subscriptionSummary,
-      explore: this.host.explorationSummary, autoExplore: this.host.autoExplorationEnabled, x: this.host.xSummary, guide: this.host.guideConfigured, review: this.host.reviewActionLabel, exploreAction: this.host.explorationActionLabel });
+      explore: this.host.explorationSummary, autoExplore: this.host.autoExplorationEnabled, exploreLimit: this.host.explorationLimit, exploreTopics: this.host.explorationTopics, x: this.host.xSummary, guide: this.host.guideConfigured, review: this.host.reviewActionLabel, exploreAction: this.host.explorationActionLabel });
   }
 
   private operation(label: string, work: () => Promise<unknown>, success = '', cls = 'sw-button') {
-    const node = button(label, () => void this.run(work, success, label), cls);
+    const library = this.renderedLibrary;
+    const node = button(label, () => {
+      if (library === this.host.library) void this.run(work, success, label);
+    }, cls);
     node.dataset.swOperation = 'true'; node.disabled = this.busy; return node;
   }
   private async run(work: () => Promise<unknown>, success = '', label = '处理材料') {
@@ -187,8 +234,10 @@ export class Workbench {
     try {
       // Invoke before any await: the adapter captures the current library and connection now.
       const result = await work();
-      this.message = result === false ? '已取消' : typeof result === 'string' ? result : success || '操作完成';
-    } catch (error) { this.message = this.error(error); this.messageError = true; }
+      if (library === this.host.library) this.message = result === false ? '已取消' : typeof result === 'string' ? result : success || '操作完成';
+    } catch (error) {
+      if (library === this.host.library) { this.message = this.error(error); this.messageError = true; }
+    }
     finally {
       this.busy = false; this.renderedSnapshot = ''; await this.refresh();
       if (focused && library === this.host.library && document.activeElement === document.body) [...this.root.querySelectorAll<HTMLElement>('[data-focus-key]')].find(node => node.dataset.focusKey === focused)?.focus({ preventScroll: true });
@@ -200,6 +249,7 @@ export class Workbench {
     this.root.setAttribute('aria-busy', String(this.busy));
   }
   private go(page: Page) {
+    if (this.renderedLibrary !== this.host.library) return;
     this.batchIds.clear(); this.confirmingTrash = null; this.batchMode = false;
     this.page = page; this.selected = null; this.query = ''; this.category = ''; this.source = ''; this.readingOffset=0; this.expanded.clear();
     if(page==='updates'){this.updateDate=beijingDate();this.followingToday=true;this.updateFilter='all';this.expandedSources.clear();this.updateCalendar={open:false,month:beijingDate().slice(0,7)};}
@@ -207,9 +257,9 @@ export class Workbench {
     if(page==='history'){this.historyDate=this.historyArchive.date;this.followingHistoryToday=true;}
     this.renderedSnapshot = ''; this.render(); this.root.scrollTop = 0;
   }
-  private render(snapshot=this.snapshot()) {
-    if (this.disposed) return;
-    this.renderedSnapshot = snapshot;
+  private render(snapshot?: string) {
+    if (this.disposed || this.renderedLibrary !== this.host.library) return;
+    this.renderedSnapshot = snapshot ?? this.snapshot();
     const restorePosition=capturePosition(this.root);
     const detailScroll = this.root.querySelector('.sw-detail')?.scrollTop ?? 0;
     for (const node of this.root.querySelectorAll<HTMLDetailsElement>('details[data-disclosure]')) {
@@ -730,7 +780,7 @@ export class Workbench {
     const links = new Map<string, string>();
     if (candidate.evidenceUrl && candidate.evidenceUrl !== candidate.url) links.set(candidate.evidenceUrl, '打开节目介绍与讨论 ↗');
     for (const link of candidate.contentLinks ?? []) if (link.url !== candidate.url) links.set(link.url, `${link.label} ↗`);
-    if (entry.event) for (const other of run.entries.filter(e => e.id !== entry.id && e.event === entry.event).slice(0, 3)) { const related = run.search?.candidates.find(c => c.id === other.id); if (related && related.url !== candidate.url) links.set(related.url, related.title); }
+    for (const related of relatedRecommendations(item)) links.set(related.url, related.title);
     for (const [url, label] of links) more.append(button(label, () => this.host.openOriginal(url)));
     if (run.path) more.append(this.operation('推荐笔记', () => this.host.openFile(run.path!)));
     if (this.host.dismissExploration) more.append(this.operation('不再推荐', () => this.host.dismissExploration!(candidate.id), '已移出推荐'));
