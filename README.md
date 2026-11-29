@@ -20,7 +20,7 @@
 
 Guanlan is an Obsidian plugin that brings together updates from WeChat Official Accounts, YouTube, Bilibili, and other RSS feeds. Open one workbench to see what the creators you follow have published, pick a few things to read, or find something you saved earlier. **When you finish reading, send the article straight to your AI agent in Obsidian with the one-click Claudian handoff.**
 
-**Try it locally:** Open **藏卷 → 添加材料 → 导入文件** (Library → Add material → Import file) and choose a Markdown file. Reading, local Markdown or subtitle imports, and reading progress need no account, model, or material service. [What connects to the network, what is sent, and what may cost money](docs/data-and-network.md).
+**Try it locally:** Open **Library → Add material → Import file** and choose a Markdown file. Reading, local Markdown or subtitle imports, and reading progress need no account, model, or material service. [What connects to the network, what is sent, and what may cost money](docs/data-and-network.md).
 
 **Optional connections:** The separately run service fetches the sites and feeds you configure. AI features use your configured provider (DeepSeek by default); search may also use Tavily or X. Some feeds, search and model services may require an account or payment. Local import reads the file you select, including files outside the Vault. Claudian handoff is optional and sends only the selected material and task context to Claudian.
 
@@ -69,7 +69,7 @@ These choices grew out of my own reading habits. Start with one RSS feed and one
 
 **06 / Hand an article to your AI agent in one click**
 
-A manual handoff usually means dragging the material into your vault, opening an agent like Claude Code or Codex, and telling it where the file is and what to do. With a compatible version of Claudian enabled, click **交给 Claudian 处理** (Send to Claudian) in Guanlan. It opens the article’s Claudian conversation and sends a prepared prompt with links to the original and your reading note. You can return to the same conversation later to pick up where you left off.
+A manual handoff usually means dragging the material into your vault, opening an agent like Claude Code or Codex, and telling it where the file is and what to do. With a compatible version of Claudian enabled, click **Send to Claudian** in Guanlan. It opens the article’s Claudian conversation and sends a prepared prompt with links to the original and your reading note. You can return to the same conversation later to pick up where you left off.
 
 ## Complete workflow
 
@@ -157,7 +157,7 @@ You need **Obsidian desktop 1.13.0 or later**. Building from source and running 
    npm run build
    ```
 
-   Copy the three release files, or the files built in `dist/plugin/`, to `.obsidian/plugins/source-workbench/` in your vault. Enable **Guanlan** under Obsidian's Community plugins.
+   Copy the three release files, or the files built in `dist/plugin/`, to `.obsidian/plugins/source-workbench/` in your vault. Enable **Guanlan Reader** under Obsidian's Community plugins.
 
 2. Start the material service from source for subscriptions, webpage extraction, public captions, or external search. Run `npm ci` first if you have yet to install dependencies.
 
@@ -165,13 +165,13 @@ You need **Obsidian desktop 1.13.0 or later**. Building from source and running 
    npm run dev:server
    ```
 
-3. Click the radar icon in Obsidian, then **设置 → 订阅连接与自动同步** (Settings → Connection and sync). The standalone service defaults to `http://127.0.0.1:27183`. Its token is in `.local/server/token.txt` under the service's project directory. Enter both, click **检查连接** (Test connection), and **保存配置** (Save settings). If you are connecting to another instance, use that instance's address and token.
-4. Go to **信源 → 添加来源** (Sources → Add source). Paste an RSS, Atom, or supported channel link, confirm the source and category, and add it. The built-in source entries are disabled examples with blank feeds.
-5. Use **信源 → 管理订阅与分类 → 立即检查更新** (Sources → Manage subscriptions and categories → Check now). Once a source reports success, use **同步已采集材料** (Sync collected items) in Updates. You can also start by importing a local file from the Library.
+3. Click the radar icon in Obsidian, then **Settings → Connection and sync**. The standalone service defaults to `http://127.0.0.1:27183`. Its token is in `.local/server/token.txt` under the service's project directory. Enter both, click **Test connection**, and **Save settings**. If you are connecting to another instance, use that instance's address and token.
+4. Go to **Sources → Add source**. Paste an RSS, Atom, or supported channel link, confirm the source and category, and add it. The built-in source entries are disabled examples with blank feeds.
+5. Choose **Sources → Check and sync**. Check the source receipt for what the collector saved and the sync result for what arrived in your library. You can also start by importing a local file from the Library.
 
 ![The Add source dialog accepts a feed or channel URL](docs/screenshots/readme/add-source.png)
 
-In Add source, click **识别来源** (Identify source), confirm the account or channel, and choose its name, category, and automatic check setting. Click **添加订阅** (Add subscription) to save. An aggregated feed can be added as a general feed. Use an individual account URL to track one WeChat account.
+In Add source, click **Verify source**, confirm the account or channel, and choose its name, category, and automatic check setting. Click **Add subscription** to save. An aggregated feed can be added as a general feed. Use an individual account URL to track one WeChat account.
 
 On Windows, you can start the service manually to try it out and configure it to run in the background when you sign in. For Bilibili feeds through RSSHub, follow the RSSHub setup guide to install its dependencies. If you run a manual instance alongside the background instance, give each its own service address and data directory. [RSSHub setup](docs/rsshub-runtime.md) · [Windows background collection](docs/local-automation.md) · [Service configuration](docs/operator-runbook.md)
 
@@ -218,7 +218,7 @@ These routes save **video entries** with titles, channels, publication dates, an
 - **X** participates in keyword discovery. The free route uses your own X account, a dedicated login window, and local `twscrape`. It checks at most three Top result pages per day, up to 20 posts each. A failed or uncertain request pauses the route for the day. SocialData is an optional paid route you can select. Saving a post captures its text and original response. Video captions and linked pages have their own collection steps. [X setup and login](docs/free-x-setup.md)
 - **Other sites** can be followed through RSS/Atom or saved from a supported public article URL. Discover also supports DeepSeek web search, public Hacker News/GitHub lookups, and Tavily. The public lookups need no search key and lean toward tech sources. AI selection still needs a configured model. [Discovery workflow](docs/active-exploration.md)
 
-The **material service process** needs a working network path to each provider. On the maintainer's tested Windows network, YouTube and X needed a working proxy. A standalone service can inherit `HTTPS_PROXY` at startup. Check the service receipt even if the same site opens in your browser. Saved vault notes are available offline.
+The **material service process** needs a working network path to each provider. On the maintainer's tested Windows network, YouTube and X needed a working proxy. A standalone service can inherit `HTTPS_PROXY` at startup. Check the service receipt even if the same site opens in your browser. Saved material remains available offline while its library drive is connected.
 
 ## Interface guide
 
@@ -305,7 +305,7 @@ Captured HTML preserves the fetched response. Remote images in Markdown may stil
 
 | Group | What you can change |
 | --- | --- |
-| **阅读目录与文件保存** (Storage) | Default is `09_信息源`. Pick an existing folder or enter a vault-relative path, check the preview, and save. The first write creates a new folder. Switching opens an independent library. Moving an existing library also requires moving its index and originals. |
+| **阅读目录与文件保存** (Storage) | The library name starts as `09_信息源`. New installations store the corpus alongside the vault. Existing installations retain their storage mode. Set **External corpus folder** to a dedicated absolute path and save to open an independent library. Switch back to reopen older material. |
 | **订阅连接与自动同步** (Connection and sync) | Service address, token, and automatic sync. The interval is 1–60 minutes and defaults to 5. Per-source collection intervals live in subscription management. They default to 60 minutes and range from 15–1440. |
 | **今日阅读与短导读** (Reading and short guides) | The 50-minute, three-item reading list can be set to 5–180 minutes and 1–5 items. Set your learning goals, model address, name, and key. Automatic AI picks start off, with one batch per day by default. Rediscover has its own daily limit. |
 | **兴趣与主动发现** (Discovery) | Toggle automatic discovery, choose among eight topic areas, and change the search provider, keywords, and preferences. The daily default is up to 3 recommendations, adjustable to 1–12. Automatic discovery starts off. |
@@ -313,7 +313,7 @@ Captured HTML preserves the fetched response. Remote images in Markdown may stil
 | **Claudian 接续** (Claudian handoff) | Verify the installed version. Choose discussion or direct Wiki handoff for each item. Switching to a different agent or Wiki layout calls for a source change to the bridge and storage contract. |
 | **版本与更新** (Updates) | See the installed version. Check for and install community releases from Obsidian's Community plugins settings. |
 
-Edits are a draft until you click **保存配置** (Save settings). Set categories per source in Sources. An agent can change the built-in category names, defaults, and scoring rules in source.
+Edits are a draft until you click **Save settings**. Set categories per source in Sources. An agent can change the built-in category names, defaults, and scoring rules in source.
 
 ## Adapt it with your own agent
 
