@@ -43,6 +43,11 @@ function select(label: string, entries: [string, string][], value: string) {
   node.value = value; return node;
 }
 
+function readingItemSnapshot({ body: _body, ...state }: ReadingItem) {
+  // The material version already identifies the body. Mutable reading state still needs comparison.
+  return state;
+}
+
 export class Workbench {
   private page: Page = 'updates';
   private updateFilter: UpdateFilter = 'all';
@@ -161,7 +166,8 @@ export class Workbench {
   private error(error: unknown) { return error instanceof Error ? error.message : '操作失败，请检查连接或本地文件'; }
   private snapshot() {
     return JSON.stringify({ root: this.host.library.root, page: this.page, update: this.updateFilter, date:this.updateDate,exploreDate:this.explorationDate, scope:this.host.collectionScope,catchupDays:this.host.catchupDays,started:this.host.collectionStartedAt, reading: this.readingFilter, lane: this.lane, history: this.history,
-      items: this.items, trash: this.trash, batch: [...this.batchIds], batchMode: this.batchMode, confirmingTrash: this.confirmingTrash, knowledge: [...this.knowledge], conflicts: this.conflicts, plan: this.dailyPlan, exploration: this.exploration,explorationDays:this.explorationDays,readWarning:this.readWarning, historyArchive:this.historyArchive,historyDate:this.historyDate,historyWarning:this.historyWarning,
+      items: this.items.map(readingItemSnapshot), trash: this.trash.map(({ item, deletedAt }) => ({ item: readingItemSnapshot(item), deletedAt })),
+      batch: [...this.batchIds], batchMode: this.batchMode, confirmingTrash: this.confirmingTrash, knowledge: [...this.knowledge], conflicts: this.conflicts, plan: this.dailyPlan, exploration: this.exploration,explorationDays:this.explorationDays,readWarning:this.readWarning, historyArchive:this.historyArchive,historyDate:this.historyDate,historyWarning:this.historyWarning,
       sources: this.host.sources, categories: this.host.categories, message: this.message, error: this.messageError, busy: this.busy,
       claudian: this.host.claudianReason, configuration: this.host.configurationIssue, sync: this.host.syncSummary, subscriptions: this.host.subscriptionSummary,
       explore: this.host.explorationSummary, autoExplore: this.host.autoExplorationEnabled, x: this.host.xSummary, guide: this.host.guideConfigured, review: this.host.reviewActionLabel, exploreAction: this.host.explorationActionLabel });
