@@ -1,3 +1,4 @@
+import { profileGroups, profileQuery, type XGroup } from './x-profile';
 import { z } from 'zod';
 import { canonicalIdentity, hash, readingRoot, webUrl, type FileStore } from './model';
 import { beijingDate } from './daily';
@@ -19,7 +20,7 @@ export const candidateSchema = z.object({
   source: z.string().min(1).max(160), excerpt: z.string().max(2400),
   evidence: z.array(z.string().min(1).max(800)).min(1).max(4),
   date: z.string().max(80).optional(), dateKind: z.enum(['published', 'submitted', 'updated', 'unknown']),
-  query: z.string().max(240), coverage: z.enum(['search-excerpt','page-excerpt','metadata']),
+  query: z.string().max(512), coverage: z.enum(['search-excerpt','page-excerpt','metadata']),
   origin: z.literal('subscription').optional(),
   evidenceUrl: webUrl.optional(),
   media: z.object({ kind: z.literal('video'), durationSeconds: z.number().int().positive().max(604800).optional() }).strict().optional(),
@@ -55,7 +56,7 @@ const runSchema = z.object({
   provider: z.enum(explorationProviders), queries: z.array(z.string().max(240)).max(2),
   goals: z.string().max(2000), model: z.string().max(240), endpoint: z.string().max(4096),
   promptVersion: z.enum(['exploration-1','exploration-2','exploration-3','exploration-4','exploration-5','exploration-6','exploration-7','exploration-8']), status: z.enum(['started', 'completed', 'failed']),
-  maxItems: z.number().int().min(1).max(12).optional(), sections: discoveryTopicsSchema.optional(),
+  maxItems: z.number().int().min(1).max(12).optional(), sections: discoveryTopicsSchema.optional(), xGroups:profileGroups.optional(), xFill:z.boolean().optional(),
   search: searchResultSchema.optional(), entries: z.array(entrySchema).max(24).default([]),
   selected: z.array(z.string().regex(/^[a-f0-9]{64}$/)).max(12).default([]),
   usage: z.object({ inputTokens: z.number().int().nonnegative(), outputTokens: z.number().int().nonnegative() }).optional(),
@@ -73,9 +74,9 @@ const runSchema = z.object({
 export type ExplorationRun = z.infer<typeof runSchema>;
 const indexSchema = z.object({ schema: z.literal(1), runs: z.array(runSchema).max(400), dismissed: z.array(z.string().regex(/^[a-f0-9]{64}$/)).max(1000).default([]), recoveries: z.array(runSchema).max(400).default([]) }).strict();
 type Index = z.infer<typeof indexSchema>;
-export interface ExplorationOptions { provider: typeof explorationProviders[number]; queries: string[]; goals: string; model: string; endpoint: string; maxItems?: number; sections?: DiscoveryTopic[] }
+export interface ExplorationOptions { provider: typeof explorationProviders[number]; queries: string[]; goals: string; model: string; endpoint: string; maxItems?: number; sections?: DiscoveryTopic[]; xGroups?:XGroup[]; xFill?:boolean }
 export interface ExplorationRecommendation { candidate: ExplorationCandidate; entry: ExplorationEntry; run: ExplorationRun }
-export interface ExplorationDay {date:string;status:ExplorationRun['status'];count:number;error?:string;path?:string;warnings:string[];summary?:string}
+export interface ExplorationDay {date:string;status:ExplorationRun['status'];count:number;error?:string;path?:string;warnings:string[];summary?:string;unranked?:{title:string;url:string}[]}
 export interface ExplorationArchive {recommendations:ExplorationRecommendation[];days:ExplorationDay[]}
 
 function legacyExplorationMessages(run: ExplorationRun): ChatMessage[] {
@@ -130,21 +131,32 @@ export function prefilterExploration(candidate:ExplorationCandidate,date:string)
 function hasExplorationEvidence(candidate:ExplorationCandidate):boolean {
   return (candidate.coverage!=='metadata'&&candidate.excerpt.trim().length>=40)||!!candidate.linkedEvidence;
 }
-export function explorationRunSummary(run: ExplorationRun): string {
+function meetsReadingThreshold(entry:ExplorationEntry,personal:boolean){
+  if(entry.label!=='PASS')return false;
+  const assessment=entry.assessment;
+  if(personal&&assessment?.support==='firsthand'&&assessment.relevance>=7&&
+    ((assessment.utility??0)>=6||assessment.novelty>=6)&&entry.score>=55)return true;
+  return entry.score>=60&&(!assessment||discoveryEligible(assessment));
+}
+export function explorationRunSummary(run: ExplorationRun, language:'zh'|'en'='zh'): string {
+  if(language==='en'&&run.status==='started')return 'Request submitted. Outcome pending. The request will not be repeated.';
+  if(language==='en'&&run.status==='failed')return 'Discovery incomplete. Open the batch receipt for details.';
   if (run.status === 'started') return '请求已发出，结果尚未确认；检查已有回执，不重复发送';
   if (run.status === 'failed') return `探索失败：${run.error ?? '请查看本次回执'}`;
   const count = run.search?.candidates.length ?? 0;
+  if(!count&&language==='en')return 'No new candidates remained after searching and removing duplicates.';
   if (!count) return '没有可评价的新候选：检索为空，或候选已收录、已推荐、已拒绝';
-  const eligible = run.entries.filter(entry => entry.label === 'PASS' && entry.score >= 60 && (!entry.assessment || discoveryEligible(entry.assessment))).length;
+  const eligible = run.entries.filter(entry => meetsReadingThreshold(entry,!!run.xGroups)).length;
   const unknown = run.entries.filter(entry => entry.label === 'UNKNOWN').length, blocked = run.entries.filter(entry => entry.label === 'BLOCK').length;
-  const below = run.entries.filter(entry => entry.label === 'PASS' && (entry.score < 60 || (entry.assessment && !discoveryEligible(entry.assessment)))).length;
+  const below = run.entries.filter(entry => entry.label === 'PASS' && !meetsReadingThreshold(entry,!!run.xGroups)).length;
   const x = run.search!.candidates.filter(c => /https?:\/\/(?:www\.)?(?:x|twitter)\.com\//i.test(c.url)).length;
+  if(language==='en')return count+' candidates ('+(count-x)+' web and subscriptions, '+x+' from X) · '+eligible+' eligible · '+below+' below threshold · '+unknown+' need evidence · '+blocked+' excluded · '+run.selected.length+' selected';
   return `${run.recoveredFrom ? '已重新校验首次模型回答，无新调用。' : ''}本次 ${count} 个候选（网页及订阅 ${count - x}，X ${x}）：达标 ${eligible}，分值或兴趣不足 ${below}，待补证 ${unknown}，排除 ${blocked}；去重与搭配后推荐 ${run.selected.length} 条`;
 }
-export function selectExploration(entries: ExplorationEntry[], candidates: ExplorationCandidate[], excluded: Set<string>,date?:string,maxItems=3,sections?:DiscoveryTopic[]): string[] {
+export function selectExploration(entries: ExplorationEntry[], candidates: ExplorationCandidate[], excluded: Set<string>,date?:string,maxItems=3,sections?:DiscoveryTopic[],xGroups?:XGroup[],xFill=true): string[] {
   z.number().int().min(1).max(12).parse(maxItems);
   const selected: string[] = []; const events = new Set<string>();
-  const eligible=(entry:ExplorationEntry)=>{const candidate=candidates.find(item=>item.id===entry.id);return !!candidate&&(!sections||!!entry.section&&sections.includes(entry.section))&&!excluded.has(candidate.id)&&currentEvidence(candidate,date)&&hasExplorationEvidence(candidate)&&entry.label==='PASS'&&entry.score>=60&&(!entry.assessment||discoveryEligible(entry.assessment));};
+  const eligible=(entry:ExplorationEntry)=>{const candidate=candidates.find(item=>item.id===entry.id);return !!candidate&&(!xGroups||xGroups.some(g=>candidate.query.startsWith(profileQuery(g)))&&['x.com','twitter.com','www.x.com','www.twitter.com'].includes(new URL(candidate.url).hostname))&&(!sections||!!entry.section&&sections.includes(entry.section))&&!excluded.has(candidate.id)&&currentEvidence(candidate,date)&&hasExplorationEvidence(candidate)&&meetsReadingThreshold(entry,!!xGroups);};
   const originalEvents = new Set(entries.filter(entry=>entry.role==='original'&&eligible(entry)).map(entry=>entry.event).filter(Boolean));
   const ranked=entries.slice().sort((a,b) => b.score - a.score || a.id.localeCompare(b.id));
   const seenSections=new Set<string>();
@@ -170,6 +182,18 @@ export function selectExploration(entries: ExplorationEntry[], candidates: Explo
     selected.push(entry.id); if (grouped && entry.event) events.add(entry.event);
     publishers.add(publisher(entry));
   };
+  if(xGroups){
+    for(const group of xGroups){
+      const matches=ranked.filter(entry=>{const candidate=candidates.find(c=>c.id===entry.id);return candidate?.query.startsWith(profileQuery(group))&&entry.section===group.section;});
+      const start=selected.length;
+      while(selected.length<maxItems&&selected.length-start<group.limit){
+        const availableGroup=matches.filter(available);
+        const next=availableGroup.find(entry=>!publishers.has(publisher(entry)))??availableGroup[0];
+        if(!next)break;append(next);
+      }
+    }
+    if(!xFill||selected.length>=maxItems)return selected;
+  }
   for(const entry of diverse){append(entry);if(selected.length===maxItems)return selected;}
   // Prefer another publisher when discovery values are close. This is a soft
   // 8-point ranking adjustment, never a quota, score rewrite or weaker gate.
@@ -210,7 +234,7 @@ export class ExplorationLibrary {
     for (const recovery of state.recoveries) {
       const original = state.runs.find(run => run.id === recovery.recoveredFrom);
       if (!original || original.status !== 'failed' || original.date !== recovery.date || recovered.has(original.id)) throw new Error('探索重校验来源不匹配或重复');
-      for (const key of ['provider','model','endpoint','goals','promptVersion','queries','maxItems','sections'] as const) if (JSON.stringify(original[key]) !== JSON.stringify(recovery[key])) throw new Error('探索重校验配置与首次请求不符');
+      for (const key of ['provider','model','endpoint','goals','promptVersion','queries','maxItems','sections','xGroups','xFill'] as const) if (JSON.stringify(original[key]) !== JSON.stringify(recovery[key])) throw new Error('探索重校验配置与首次请求不符');
       recovered.add(original.id);
     }
     return { state, text };
@@ -226,10 +250,10 @@ export class ExplorationLibrary {
   async recommendations(date?:string): Promise<ExplorationRecommendation[]> {
     return (await this.archive()).recommendations.filter(item=>!date||item.run.date===date);
   }
-  async archive():Promise<ExplorationArchive>{
+  async archive(language:'zh'|'en'='zh'):Promise<ExplorationArchive>{
     const {state}=await this.load(), effective=state.runs.map(run=>state.recoveries.find(recovery=>recovery.recoveredFrom===run.id)??run);
     const recommendations=effective.slice().reverse().filter(run=>run.status==='completed').flatMap(run=>run.selected.filter(id=>!state.dismissed.includes(id)).map(id=>({run,candidate:run.search!.candidates.find(item=>item.id===id)!,entry:run.entries.find(item=>item.id===id)!}))).filter(item=>!!item.candidate&&!!item.entry&&currentEvidence(item.candidate,item.run.date));
-    return {recommendations,days:effective.map(run=>({date:run.date,status:run.status,count:recommendations.filter(item=>item.run.id===run.id).length,error:run.error,path:run.path,warnings:run.search?.warnings??[],summary:explorationRunSummary(run)}))};
+    return {recommendations,days:effective.map(run=>({date:run.date,status:run.status,count:recommendations.filter(item=>item.run.id===run.id).length,error:run.error,path:run.path,...(run.status==='failed'&&run.search?{unranked:run.search.candidates.filter(c=>!state.dismissed.includes(c.id)&&hasExplorationEvidence(c)).slice(0,run.maxItems??3).map(({title,url})=>({title,url}))}:{}),warnings:run.search?.warnings??[],summary:explorationRunSummary(run,language)}))};
   }
   async dismiss(id: string) { return this.serial(async () => { const saved = await this.load(); if (!saved.state.dismissed.includes(id)) { saved.state.dismissed.push(z.string().regex(/^[a-f0-9]{64}$/).parse(id)); saved.state.dismissed = saved.state.dismissed.slice(-1000); await this.commit(saved.state, saved.text); } }); }
   private async finish(): Promise<ExplorationRun> {
@@ -271,7 +295,7 @@ export class ExplorationLibrary {
         if (existing.journalHash && (journal === null || await hash(journal) !== existing.journalHash)) throw new Error('重校验回执缺失或已修改，请恢复原件');
         if (journal !== null) {
           const recovered = runSchema.parse(JSON.parse(journal));
-          for (const key of ['id','date','createdAt','provider','model','endpoint','goals','promptVersion','queries','maxItems','sections','recoveredFrom'] as const) if (JSON.stringify(recovered[key]) !== JSON.stringify(existing[key])) throw new Error('探索恢复回执身份不符');
+          for (const key of ['id','date','createdAt','provider','model','endpoint','goals','promptVersion','queries','maxItems','sections','xGroups','xFill','recoveredFrom'] as const) if (JSON.stringify(recovered[key]) !== JSON.stringify(existing[key])) throw new Error('探索恢复回执身份不符');
           this.pending = recovered; return this.finish();
         }
         if (existing.status !== 'started') throw new Error('重校验原始回执缺失，请恢复原件');
@@ -279,7 +303,7 @@ export class ExplorationLibrary {
       const journal = await this.files.read(`${this.root}/_工作台/探索/${original.id}.json`);
       if (!original.journalHash || journal === null || await hash(journal) !== original.journalHash) throw new Error('首次模型回执缺失或已修改，请恢复原件；不重新调用模型');
       const source = runSchema.parse(JSON.parse(journal));
-      for (const key of ['id','date','createdAt','provider','model','endpoint','goals','promptVersion','queries','maxItems','sections','status','error'] as const) if (JSON.stringify(source[key]) !== JSON.stringify(original[key])) throw new Error('首次模型回执身份不符');
+      for (const key of ['id','date','createdAt','provider','model','endpoint','goals','promptVersion','queries','maxItems','sections','xGroups','xFill','status','error'] as const) if (JSON.stringify(source[key]) !== JSON.stringify(original[key])) throw new Error('首次模型回执身份不符');
       if (!source.rawModel || !source.search) throw new Error('首次模型回答尚未保存，不能重新校验或重发');
       const recovery = runSchema.parse({ ...source, id: existing?.id ?? await hash(`direct-page-preview-1:${source.id}`), createdAt: existing?.createdAt ?? this.now().toISOString(), recoveredFrom: source.id, status: 'started', entries: [], selected: [], path: undefined, journalHash: undefined, error: undefined });
       if (!existing) {
@@ -292,7 +316,7 @@ export class ExplorationLibrary {
         const assessable = candidates.filter(candidate => !rules.some(entry => entry.id === candidate.id));
         recovery.entries = [...rules, ...parseExplorationEntries(source.rawModel, assessable, false, !!recovery.sections, true)];
         const excluded = await this.excludedIds(urls);
-        recovery.selected = selectExploration(recovery.entries, candidates, excluded, recovery.date, recovery.maxItems ?? 3, recovery.sections);
+        recovery.selected = selectExploration(recovery.entries, candidates, excluded, recovery.date, recovery.maxItems ?? 3, recovery.sections,recovery.xGroups,recovery.xFill);
         recovery.status = 'completed';
       } catch (error) { recovery.status = 'failed'; recovery.error = error instanceof Error ? error.message.slice(0, 500) : '首次结果重校验失败'; }
       this.pending = recovery; return this.finish();
@@ -312,7 +336,7 @@ export class ExplorationLibrary {
         if (existing.journalHash && journal !== null && await hash(journal)!==existing.journalHash) throw new Error('探索原始回执已修改，原内容保留；本批不重发');
         if ((existing.status === 'started' || existing.status === 'completed') && journal !== null) {
           const recovered = runSchema.parse(JSON.parse(journal));
-          for (const key of ['id','date','createdAt','provider','model','endpoint','goals','promptVersion','queries','maxItems','sections','recoveredFrom'] as const) if (JSON.stringify(recovered[key]) !== JSON.stringify(existing[key])) throw new Error('探索恢复回执身份不符');
+          for (const key of ['id','date','createdAt','provider','model','endpoint','goals','promptVersion','queries','maxItems','sections','xGroups','xFill','recoveredFrom'] as const) if (JSON.stringify(recovered[key]) !== JSON.stringify(existing[key])) throw new Error('探索恢复回执身份不符');
           if (recovered.status === 'started') throw new Error('探索恢复回执尚无结果'); this.pending = recovered; return this.finish();
         }
         return existing;
@@ -337,7 +361,7 @@ export class ExplorationLibrary {
           const response = await answer(explorationMessages({...run,search:{...run.search,candidates:assessable}})); run.rawModel = response.content; run.usage = response.usage;
           run.entries.push(...parseExplorationEntries(response.content, assessable,false,!!run.sections,true));
         }
-        run.selected = selectExploration(run.entries, run.search.candidates, excluded,run.date,run.maxItems??3,run.sections);
+        run.selected = selectExploration(run.entries, run.search.candidates, excluded,run.date,run.maxItems??3,run.sections,run.xGroups,run.xFill);
         run.status = 'completed';
       } catch (error) { run.status = 'failed'; run.error = error instanceof Error ? error.message.slice(0,500) : '探索失败'; }
       this.pending = run; return this.finish();

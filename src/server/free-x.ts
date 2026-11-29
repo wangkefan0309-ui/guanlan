@@ -1,3 +1,4 @@
+import { xQueries } from '../core/x-profile';
 import { z } from 'zod';
 import { hash, materialSchema, type FileStore } from '../core/model';
 import { beijingDate } from '../core/daily';
@@ -20,7 +21,7 @@ const attemptSchema = z.object({
 }).strict().superRefine((attempt, ctx) => {
   if (attempt.status === 'ok' && (attempt.returned === undefined || !attempt.receiptHash || !attempt.observedAt)) ctx.addIssue({ code: 'custom', message: '免费X回执缺少原件依据' });
 });
-const batchSchema = z.object({ date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/), attempts: z.array(attemptSchema).max(3), result: searchResultSchema.optional() }).strict();
+const batchSchema = z.object({ personal:z.boolean().optional(), date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/), attempts: z.array(attemptSchema).max(3), result: searchResultSchema.optional() }).strict();
 const stateSchema = z.object({ schema: z.literal(1), batches: z.array(batchSchema).max(400) }).strict().refine(state => new Set(state.batches.map(batch => batch.date)).size === state.batches.length, '免费X日期重复');
 type State = z.infer<typeof stateSchema>;
 type Batch = State['batches'][number];
@@ -85,14 +86,14 @@ export class FreeXDiscovery {
       const until = Date.parse(attempt.observedAt!), since = until - 7 * 86400_000;
       groups.push((await tweetCandidates(text, attempt.query, attempt.observedAt!)).filter(item => item.date && Date.parse(item.date) >= since && Date.parse(item.date) <= until));
     }
-    result.candidates = this.balance(groups);
+    result.candidates = this.balance(groups,batch.personal?24:9);
     return searchResultSchema.parse({ ...result, freeXUsage: { provider: 'twscrape', returnedPosts: batch.attempts.reduce((sum, attempt) => sum + (attempt.returned ?? 0), 0), requestsToday: batch.attempts.length, cached, paused: !batch.result || batch.attempts.some(attempt => attempt.status !== 'ok') } });
   }
-  private balance(groups: ExplorationCandidate[][]) {
+  private balance(groups: ExplorationCandidate[][],limit:number) {
     const candidates: ExplorationCandidate[] = [], seen = new Set<string>();
-    while (groups.some(group => group.length) && candidates.length < 9) for (const group of groups) {
+    while (groups.some(group => group.length) && candidates.length < limit) for (const group of groups) {
       const item = group.shift(); if (item && !seen.has(item.id)) { candidates.push(item); seen.add(item.id); }
-      if (candidates.length === 9) break;
+      if (candidates.length === limit) break;
     }
     return candidates;
   }
@@ -137,9 +138,9 @@ export class FreeXDiscovery {
       const ready = await this.runtime.ready();
       if (!ready.configured) return searchResultSchema.parse({ candidates: [], snapshots: [], warnings: [ready.reason], credits: 0 });
       if (state.batches.length >= 400) throw new Error('免费X回执达到保留上限，归档前不发送新请求');
-      const batch: Batch = { date, attempts: [] }; state.batches.push(batch); await this.save(state);
+      const batch: Batch = { date,personal:!!captured.groups, attempts: [] }; state.batches.push(batch); await this.save(state);
       const groups: ExplorationCandidate[][] = [], warnings: string[] = [];
-      for (const query of socialDataQueries(captured.topics, now)) {
+      for (const query of (captured.groups?xQueries(captured.groups,now):socialDataQueries(captured.topics, now))) {
         const attempt: Batch['attempts'][number] = { id: await hash(`${date}:${query}`), query, status: 'started' };
         batch.attempts.push(attempt); await this.save(state);
         let text: string;
@@ -160,7 +161,7 @@ export class FreeXDiscovery {
         const since = now.getTime() - 7 * 86400_000;
         groups.push(candidates.filter(item => item.date && Date.parse(item.date) >= since && Date.parse(item.date) <= now.getTime()));
       }
-      batch.result = searchResultSchema.parse({ candidates: this.balance(groups), warnings, snapshots: [], credits: 0 });
+      batch.result = searchResultSchema.parse({ candidates: this.balance(groups,batch.personal?24:9), warnings, snapshots: [], credits: 0 });
       await this.save(state); return this.result(state, batch, false);
     });
   }

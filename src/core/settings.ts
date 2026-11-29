@@ -1,3 +1,4 @@
+import { defaultXProfile, parseXProfile, profileQuery } from './x-profile';
 import { z } from 'zod';
 import { readingRoot, webUrl } from './model';
 import { dailyOptionsSchema, defaultLearningGoals } from './daily-model';
@@ -5,7 +6,7 @@ import { explorationProviders } from './exploration';
 import { discoveryTopicIds, discoveryTopicsSchema, type DiscoveryTopic } from './discovery-topics';
 
 const baseSettingsDefaults = { directory: '09_信息源', serviceUrl: 'http://127.0.0.1:27183', serviceToken: '', guideUrl: 'https://api.deepseek.com', guideModel: 'deepseek-flash', guideKey: '', dailyBudget: 50, dailyMaxItems: 3, learningGoals: defaultLearningGoals, dailyAiLimit: 1, autoDailyAi: false, autoSync: true, syncIntervalMinutes: 5, autoExplore: false, searchProvider: 'deepseek-web' as typeof explorationProviders[number], searchKey: '', searchQueries: '国内热点 国际热点 商业 投资 财经\n生活 认知 年轻人成长 科技 AI', explorationGoals: '关注国内外热点、商业、投资财经、生活、认知成长、科技与AI；优先近期值得阅读或观看的文章、完整播客和长视频，也关注X的有实质内容的热门帖。保留年轻人成长与AI时代机会，说明为什么值得关注及证据缺口。热点需区分原始报道、观点和传言；不把流量视为质量，不提供投资买卖建议。', discoveryTopics: [...discoveryTopicIds] as DiscoveryTopic[], explorationMaxItems: 3, xEnabled: true, xProvider: 'free' as 'free' | 'socialdata', socialDataKey: '' };
-export const settingsDefaults={...baseSettingsDefaults,historyMaxItems:2,initializedDirectories:[] as string[],directoryApproved:false};
+export const settingsDefaults={...baseSettingsDefaults,historyMaxItems:2,initializedDirectories:[] as string[],initializedArchives:[] as string[],directoryApproved:false,archiveDirectory:'', recommendationMode:'mixed' as 'mixed'|'x', xProfile:defaultXProfile, xFill:true, interfaceLanguage:'system' as 'system'|'en'|'zh'};
 export type Settings = typeof settingsDefaults;
 export function apiBase(value: string): string {
   const url = new URL(webUrl.parse(value.trim()));
@@ -17,11 +18,12 @@ export function parseSettings(input: unknown): Settings {
   const values = z.object({ directory:z.string(),serviceUrl:z.string(),serviceToken:z.string().max(8192),guideUrl:z.string().default(settingsDefaults.guideUrl),guideModel:z.string().trim().max(240).default(settingsDefaults.guideModel),guideKey:z.string().max(8192).default(''),dailyBudget:z.number().int().min(5).max(180).default(50),dailyMaxItems:z.number().int().min(1).max(5).default(3),learningGoals:z.string().trim().min(1).max(2000).default(defaultLearningGoals),dailyAiLimit:z.number().int().min(1).max(5).default(1),autoDailyAi:z.boolean().default(false),autoSync:z.boolean().default(true),syncIntervalMinutes:z.number().int().min(1).max(60).default(5) }).parse(input);
   const exploration = z.object({ autoExplore: z.boolean().default(false), searchProvider: z.enum(explorationProviders).default(settingsDefaults.searchProvider), searchKey: z.string().max(8192).default(''), searchQueries: z.string().trim().min(2).max(500).default(settingsDefaults.searchQueries), explorationGoals: z.string().trim().min(1).max(2000).default(settingsDefaults.explorationGoals), discoveryTopics: discoveryTopicsSchema.default([...discoveryTopicIds]), explorationMaxItems: z.number().int().min(1).max(12).default(3), xEnabled: z.boolean().default(true), xProvider: z.enum(['free', 'socialdata']).default('free'), socialDataKey: z.string().max(8192).default('') }).parse(input);
   const queries = exploration.searchQueries.split('\n').map(value => value.trim()).filter(Boolean);
-  const storage=z.object({initializedDirectories:z.array(z.string()).max(100).default([]),directoryApproved:z.boolean().default(false)}).parse(input);
+  const storage=z.object({initializedArchives:z.array(z.string().max(2048)).max(200).default([]),archiveDirectory:z.string().trim().max(1024).default(''),interfaceLanguage:z.enum(['system','zh','en']).default('system'),initializedDirectories:z.array(z.string()).max(100).default([]),directoryApproved:z.boolean().default(false)}).parse(input);
+  const preferences=z.object({recommendationMode:z.enum(['mixed','x']).default('mixed'),xProfile:z.string().trim().max(1000).default(defaultXProfile),xFill:z.boolean().default(true)}).parse(input);parseXProfile(preferences.xProfile).forEach(profileQuery);
   const history=z.object({historyMaxItems:z.number().int().min(1).max(5).default(2)}).parse(input);
   storage.initializedDirectories=[...new Set(storage.initializedDirectories.map(readingRoot))];
   if (!queries.length || queries.length > 2 || queries.some(value => value.length < 2 || value.length > 240)) throw new Error('探索关键词需要1～2行，每行2～240字符');
-  return { ...values, ...exploration,...storage,...history, socialDataKey: exploration.socialDataKey.trim(), searchKey: exploration.searchKey.trim(), searchQueries: queries.join('\n'), directory:readingRoot(values.directory.trim()),serviceUrl:apiBase(values.serviceUrl),serviceToken:values.serviceToken.trim(),guideUrl:values.guideUrl.trim() ? apiBase(values.guideUrl) : '',guideKey:values.guideKey.trim() };
+  return { ...values, ...exploration,...storage,...history,...preferences, socialDataKey: exploration.socialDataKey.trim(), searchKey: exploration.searchKey.trim(), searchQueries: queries.join('\n'), directory:readingRoot(values.directory.trim()),serviceUrl:apiBase(values.serviceUrl),serviceToken:values.serviceToken.trim(),guideUrl:values.guideUrl.trim() ? apiBase(values.guideUrl) : '',guideKey:values.guideKey.trim() };
 }
 export function restoreSettings(input: unknown): { settings: Settings; repaired: boolean; migrated: boolean } {
   const settings = { ...settingsDefaults, discoveryTopics: [...settingsDefaults.discoveryTopics] }; let repaired = false;

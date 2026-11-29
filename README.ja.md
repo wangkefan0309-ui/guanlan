@@ -7,7 +7,7 @@
 <p align="center">購読先の更新、読みたい記事、知識ノートを Obsidian にひとまとめに。AI エージェントと一緒に、読んで得た知識を自分のナレッジベースに残せます。</p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/version-v0.22.8-31595b" alt="バージョン: v0.22.8">
+  <img src="https://img.shields.io/badge/version-v0.23.0-31595b" alt="バージョン: v0.22.8">
   <img src="https://img.shields.io/badge/Obsidian-desktop%201.13%2B-7454aa" alt="Obsidian: デスクトップ版 1.13 以降">
   <img src="https://img.shields.io/badge/Node.js-22.13%2B-446844" alt="Node.js: 22.13 以降">
 </p>
@@ -19,6 +19,13 @@
 ---
 
 观澜は、WeChat 公式アカウント、YouTube、Bilibili、その他の RSS フィードの更新を Obsidian に集めるプラグインです。フォローしている人の新着を確認し、気になるものを読んだり、以前保存した記事を探したりできます。**読み終えた記事はワンクリックで Claudian に引き継ぎ、Obsidian 内の AI エージェントに処理を任せられます。**
+
+## Guanlan Reader 0.23
+
+画面は Obsidian の言語に従い、設定から English または簡体中文を選べます。Today は更新とおすすめ、Sources は購読、Library は読書と Wiki の引き継ぎをまとめます。
+
+新規インストールでは Vault と並ぶ専用フォルダーに原文を保存します。既存のライブラリを切り替える場合は External corpus folder に絶対パスを指定してください。旧フォルダーを再選択すると旧資料を開けます。Bluesky、Mastodon、PeerTube、ニュースレター、ポッドキャスト RSS を Sources から登録できます。X Picks では興味、投稿者、件数を編集できます。Claudian は読者向けのノート、根拠付きのエージェント資料、関連 Wiki ページを同じ処理記録に結びます。
+
 
 ## なぜ观澜を作ったのか
 

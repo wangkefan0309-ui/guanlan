@@ -1,3 +1,4 @@
+import { xQueries } from '../core/x-profile';
 import { z } from 'zod';
 import { hash, type FileStore } from '../core/model';
 import { beijingDate } from '../core/daily';
@@ -15,7 +16,7 @@ const requestSchema = z.object({
   status: z.enum(['started', 'ok', 'rejected', 'unknown']), returned: z.number().int().nonnegative().optional(),
   journalHash: z.string().regex(/^[a-f0-9]{64}$/).optional(), httpStatus: z.number().int().optional(), observedAt: z.iso.datetime().optional(),
 }).strict();
-const batchSchema = z.object({
+const batchSchema = z.object({ personal:z.boolean().optional(),
   date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/), status: z.enum(['started', 'completed']),
   requests: z.array(requestSchema).max(3), result: searchResultSchema.optional(),
 }).strict();
@@ -60,7 +61,7 @@ export async function tweetCandidates(json: string, query: string, observedAt: s
     const attachment = content.media ? `\n\n接口观测到本帖附带可打开的X原始视频${content.media.durationSeconds ? `，最长视频附件时长${content.media.durationSeconds}秒` : '，时长未取得'}；尚未观看或取得视频文字稿。` : '';
     const excerpt = (text.slice(0, attachment ? 2200 : 2400) + attachment).slice(0, 2400), date = tweet.tweet_created_at && Number.isFinite(Date.parse(tweet.tweet_created_at)) ? new Date(tweet.tweet_created_at).toISOString() : undefined;
     result.push(candidateSchema.parse({ id: await hash(url), title: text.replace(/\s+/g, ' ').slice(0, 180), url, source: `X · @${tweet.user.screen_name}`, excerpt,
-      evidence: [...text.match(/[\s\S]{1,600}/g)!.slice(0,3), ...(attachment ? [attachment.trim()] : [])].slice(0,4), date, dateKind: date ? 'published' : 'unknown', query: query.slice(0,240), coverage: text.trim().length >= 40 || content.media ? 'search-excerpt' : 'metadata', media: content.media, contentLinks: content.links.length ? content.links : undefined,
+      evidence: [...text.match(/[\s\S]{1,600}/g)!.slice(0,3), ...(attachment ? [attachment.trim()] : [])].slice(0,4), date, dateKind: date ? 'published' : 'unknown', query: query.slice(0,512), coverage: text.trim().length >= 40 || content.media ? 'search-excerpt' : 'metadata', media: content.media, contentLinks: content.links.length ? content.links : undefined,
       engagement: tweet.favorite_count!==undefined&&tweet.retweet_count!==undefined&&tweet.reply_count!==undefined ? { likes: tweet.favorite_count, reposts: tweet.retweet_count, replies: tweet.reply_count, views: tweet.views_count, observedAt } : undefined,
     }));
   }
@@ -112,14 +113,14 @@ export class SocialDataDiscovery {
       saved.snapshots.push({ source: 'SocialData X搜索原件', query: request.query.slice(0,240), json });
       if (!batch.result) groups.push(await tweetCandidates(json,request.query,request.observedAt!));
     }
-    if (!batch.result) saved.candidates = this.balance(groups);
+    if (!batch.result) saved.candidates = this.balance(groups,batch.personal?24:9);
     const status = this.summary(state,beijingDate(this.now()));
     const returned = batch.requests.filter(request=>request.status==='ok').reduce((sum,request)=>sum+request.returned!,0);
     return searchResultSchema.parse({ ...saved, xUsage: { returnedPosts: returned, chargedUsd: returned * PRICE / 1_000_000, month: status.month, monthlyLimitUsd: status.limitUsd, monthlyAccountedUsd: status.spentUsd, reservedUsd: status.reservedUsd, paused: status.paused, cached } });
   }
-  private balance(groups: ExplorationCandidate[][]) {
+  private balance(groups: ExplorationCandidate[][],limit:number) {
     const candidates: ExplorationCandidate[] = [], seen = new Set<string>();
-    while (candidates.length < 9) { let added = false; for (const group of groups) { const candidate = group.shift(); if (candidate && !seen.has(candidate.id)) { seen.add(candidate.id); candidates.push(candidate); added = true; if (candidates.length===9) break; } } if (!added && !groups.some(group=>group.length)) break; }
+    while (candidates.length < limit) { let added = false; for (const group of groups) { const candidate = group.shift(); if (candidate && !seen.has(candidate.id)) { seen.add(candidate.id); candidates.push(candidate); added = true; if (candidates.length===limit) break; } } if (!added && !groups.some(group=>group.length)) break; }
     return candidates;
   }
   async search(input: unknown): Promise<ExplorationSearchResult> {
@@ -128,16 +129,16 @@ export class SocialDataDiscovery {
       await this.flush(); const state = await this.load(); const now = this.now(), date = beijingDate(now);
       const existing = state.batches.find(batch=>batch.date===date); if (existing) return this.result(state,existing,true);
       if (state.batches.length >= 400) throw new Error('X回执达到保留上限，归档前不发送新请求');
-      const batch: Batch = { date, status: 'started', requests: [] }; state.batches.push(batch); await this.save(state);
+      const batch: Batch = { date,personal:!!captured.groups, status: 'started', requests: [] }; state.batches.push(batch); await this.save(state);
       const groups: ExplorationCandidate[][] = [], warnings: string[] = [];
-      for (const query of socialDataQueries(captured.topics,now)) {
+      for (const query of (captured.groups?xQueries(captured.groups,now):socialDataQueries(captured.topics,now))) {
         const status = this.summary(state,date); if (status.paused) { warnings.push(status.reason); break; }
         const request: z.infer<typeof requestSchema> = { id: await hash(`socialdata:${date}:${batch.requests.length}:${query}`), query, status: 'started' };
         batch.requests.push(request); await this.save(state); // Reserve durably before sending.
         let response: Awaited<ReturnType<SocialDataTransport>>;
         try { response = await this.transport(query,captured.key); }
         catch { request.status = 'unknown'; warnings.push('X请求结果未知，保留费用预留，本月停止检索'); await this.save(state); break; }
-        if (response.status !== 200) { request.status = 'rejected'; request.httpStatus=response.status; warnings.push(`SocialData返回HTTP ${response.status}；本日不重发，请检查Key、余额或服务状态`); await this.save(state); break; }
+        if (response.status !== 200) { request.status = response.status>=500 || response.status===408 ? 'unknown' : 'rejected'; request.httpStatus=response.status; warnings.push(`SocialData返回HTTP ${response.status}；本日不重发，请检查Key、余额或服务状态`); await this.save(state); break; }
         let json: string;
         try {
           if (response.text.length > 2_000_000) throw new Error('响应过大');
@@ -150,7 +151,7 @@ export class SocialDataDiscovery {
         groups.push(await tweetCandidates(json,query,now.toISOString()));
         if (request.returned! > RESERVE / PRICE) { warnings.push('X返回数量超过单次预留；已记录实际返回量并停止后续请求'); break; }
       }
-      batch.result=searchResultSchema.parse({candidates:this.balance(groups),warnings:warnings.slice(0,8),snapshots:[],credits:0}); batch.status='completed'; await this.save(state);
+      batch.result=searchResultSchema.parse({candidates:this.balance(groups,batch.personal?24:9),warnings:warnings.slice(0,8),snapshots:[],credits:0}); batch.status='completed'; await this.save(state);
       return this.result(state,batch,false);
     });
   }

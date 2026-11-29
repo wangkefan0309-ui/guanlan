@@ -1,6 +1,6 @@
 import { HttpsProxyAgent } from 'https-proxy-agent';
 
-const knownHosts = new Set(['feed.zoro.build', 'www.youtube.com', 'www.googleapis.com', 'api.bilibili.com']);
+const knownHosts = new Set(['feed.zoro.build', 'www.youtube.com', 'www.googleapis.com', 'api.bilibili.com', 'bsky.app', 'mastodon.social']);
 /** Reuse the operator's HTTPS proxy only for these fixed provider hosts.
  * Arbitrary subscription URLs retain DNS-pinned direct transport. */
 export function sourceProxy(url: URL, value = process.env.HTTPS_PROXY ?? process.env.https_proxy) {

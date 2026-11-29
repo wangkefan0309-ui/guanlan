@@ -8,7 +8,7 @@ import type { SubscriptionConfig, SubscriptionsView } from '../core/subscription
 import { defaultSubscriptions, registeredSource } from '../core/source-registry';
 import { extractHtml, identifyWechat, wechatPublishedAt } from './extract';
 import { fetchPublicHtml } from './public-fetch';
-import { fetchFeed, type FeedRequest, type FeedResponse } from './feed-fetch';
+import { fetchFeed, FeedRetryAfter, type FeedRequest, type FeedResponse } from './feed-fetch';
 import { parseRss, type RssEntry } from './rss';
 import { fetchBilibiliFeed } from './bilibili';
 import { createBilibiliBrowserReader } from './bilibili-browser';
@@ -18,7 +18,7 @@ import { collectionIssueKind, redactCollectionError, subscriptionCheckSchema } f
 
 const receiptSchema = z.object({
   config: subscriptionConfigSchema,
-  phase: z.enum(['waiting', 'running', 'ok', 'error']),
+  upstreamRetryAt:z.iso.datetime().optional(),phase: z.enum(['waiting', 'running', 'ok', 'error']),
   seen: z.record(z.string().regex(/^[a-f0-9]{64}$/), z.string().regex(/^[a-f0-9]{64}$/)),
   etag: z.string().nullable(), lastModified: z.string().nullable(), responseUrl: z.string().nullable(),
   lastAttempt: z.string().nullable(), lastSuccess: z.string().nullable(), nextDue: z.string().nullable(),
@@ -63,7 +63,7 @@ async function networkRead<T>(read: () => Promise<T>, signal: AbortSignal): Prom
   try { return await read(); }
   catch (error) {
     signal.throwIfAborted();
-    if (!transientNetworkError(error instanceof Error ? error.message : '')) throw error;
+    if (error instanceof FeedRetryAfter || !transientNetworkError(error instanceof Error ? error.message : '')) throw error;
     return read();
   }
 }
@@ -112,7 +112,7 @@ export class SubscriptionCollector {
     }
     // Older builds persisted up to a day of backoff even for a broken socket.
     // Bound that wait on restart as well, without bypassing rate limits or authorization failures.
-    for (const source of candidate.sources) if (source.phase === 'error' && source.lastAttempt && source.nextDue && transientCollectionError(source.error)) {
+    for (const source of candidate.sources) if (!source.upstreamRetryAt && source.phase === 'error' && source.lastAttempt && source.nextDue && transientCollectionError(source.error)) {
       const due = Date.parse(source.lastAttempt) + (transientNetworkError(source.error) ? 15 : 60) * 60_000;
       if (Number.isFinite(due) && Date.parse(source.nextDue) > due) source.nextDue = new Date(due).toISOString();
     }
@@ -152,7 +152,7 @@ export class SubscriptionCollector {
         const previous = state.sources.find(source => source.config.id === config.id);
         if (!previous) return fresh(config);
         if (!policyChanged && JSON.stringify(previous.config) === JSON.stringify(config)) return previous;
-        const retain = previous.config.feedUrl === config.feedUrl && previous.config.summaryIsBody === config.summaryIsBody && previous.config.platform === config.platform && previous.config.accountId === config.accountId;
+        const retain = previous.config.feedUrl === config.feedUrl && previous.config.summaryIsBody === config.summaryIsBody && previous.config.platform === config.platform && previous.config.kind === config.kind && previous.config.accountId === config.accountId;
         return { ...fresh(config), ...(retain ? { seen: previous.seen, publicationDates: previous.publicationDates, publicationAttempts:previous.publicationAttempts,lastSuccess: previous.lastSuccess, recentChecks: previous.recentChecks, lastFailure: previous.lastFailure } : {}) };
       });
       await this.commit({ ...state, revision: crypto.randomUUID(), sources, categories, collectionScope, catchupDays,
@@ -176,6 +176,7 @@ export class SubscriptionCollector {
     for (const source of snapshot.sources) {
       if (signal.aborted) break;
       const at = this.now().getTime();
+      if(source.upstreamRetryAt&&Date.parse(source.upstreamRetryAt)>at)continue;
       const networkRecovered = force === 'network-recovery' && source.phase === 'error' && transientNetworkError(source.error)
         && !!source.lastAttempt && at - Date.parse(source.lastAttempt) >= 60_000;
       if (!source.config.enabled || (force !== true && !networkRecovered && source.nextDue && Date.parse(source.nextDue) > at)) continue;
@@ -257,7 +258,7 @@ export class SubscriptionCollector {
       const errors: string[] = [];
       signal.throwIfAborted();
       if (response.status === 200) {
-        const entries = parseRss(response.body, response.url, config.summaryIsBody, { platform: config.platform, accountId: config.accountId,
+        const entries = parseRss(response.body, response.url, config.summaryIsBody, { platform: config.platform, kind: config.kind, accountId: config.accountId,
           expectedName: new URL(config.feedUrl).hostname === 'feed.zoro.build' ? config.accountName ?? registeredSource(config.id)?.display_name ?? config.name : undefined });
         const snapshotHash = await hash(response.body);
         // Keep exact upstream XML separately from the entry HTML and extracted Markdown.
@@ -339,7 +340,8 @@ export class SubscriptionCollector {
       if (signal.aborted && !this.controller?.signal.aborted) return;
       await update(receipt => ({ ...receipt, phase: 'error', imported, pending, catchupImported, failures: previous.failures + 1,
         error: signal.aborted ? '采集中断，已保存材料保留，下次检查会继续' : (error instanceof Error ? error.message : '采集失败').slice(0, 600),
-        nextDue: signal.aborted ? null : new Date(this.now().getTime() + retryMinutes(previous.failures, error instanceof Error ? error.message : '') * 60_000).toISOString(),
+        upstreamRetryAt:error instanceof FeedRetryAfter?new Date(error.retryAt).toISOString():undefined,
+        nextDue: signal.aborted ? null : new Date(Math.max(error instanceof FeedRetryAfter?error.retryAt:0,this.now().getTime() + retryMinutes(previous.failures, error instanceof Error ? error.message : '') * 60_000)).toISOString(),
         daily: scope === 'today' ? daily : undefined,
       }));
     }
@@ -352,6 +354,18 @@ export class SubscriptionCollector {
       topic: config.topic!, capturedAt: this.now().toISOString() };
     if (config.platform === 'youtube' || config.platform === 'bilibili') return materialSchema.parse({ ...options, kind: 'article', purpose: 'reading', body: '', coverage: 'metadata',
       publishedAt: entry.publishedAt, gaps: ['已取得视频标题、频道、发布时间和原链接；本轮只采集链接，未获取字幕、音频或画面内容。'], guide: '', guideKind: 'none' });
+    if (config.kind && config.kind !== 'newsletter') {
+      const gap = {
+        bluesky: '公开订阅中的帖文摘选。附图、引用帖和外部链接的内容未核对。',
+        mastodon: '公开订阅中的帖文摘选。附件、被转发帖和外部链接的内容未核对。',
+        peertube: '视频条目及其发布者说明。未观看视频或取得字幕。',
+        podcast: '节目条目及其发布者说明。未收听音频或取得逐字稿。',
+      }[config.kind];
+      const excerpt = entry.bodyHtml.trim() ? extractHtml(`<html><body><div id="js_content">${entry.bodyHtml}</div></body></html>`, options) : undefined;
+      return materialSchema.parse({ ...options, kind: 'article', purpose: 'reading', publishedAt: entry.publishedAt,
+        body: excerpt?.body ?? '', coverage: excerpt?.body.trim()?'partial':'metadata', guide: excerpt?.guide ?? '', guideKind: excerpt?.guideKind ?? 'none', gaps: [gap],
+        original: entry.bodyHtml ? { extension: 'html', base64: Buffer.from(entry.bodyHtml).toString('base64') } : undefined });
+    }
     // AIHOT's body/summary distinction: short teasers require original-page extraction.
     const teaser = /(?:read more|continue reading|阅读全文|…|\.\.\.)\s*$/i.test(entry.bodyHtml.replace(/<[^>]*>/g, '').trim());
     if ((!authorDate || config.platform === 'rss') && entry.bodyHtml.trim() && !teaser) {

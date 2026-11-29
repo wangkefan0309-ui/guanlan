@@ -22,8 +22,9 @@ export interface WorkbenchHost {
   handoffVideo?(item:ReadingItem,library:ReadingLibrary,mode?:KnowledgeMode):Promise<string>;
   cancelKnowledge?(item:ReadingItem,library:ReadingLibrary):Promise<string>;
   recoverKnowledge?(item:ReadingItem,library:ReadingLibrary):Promise<string>;
+  libraryDisplayPath?:string;
   library: ReadingLibrary;
-  sources: { registry_id?: string; display_name: string; original_name?: string; platform?: string; categoryId?: string; verification_status: string; subscriptionStatus?: string; enabled?: boolean; collectionStatus?: string; collectionIssue?: string; recentChecks?: SubscriptionsView['sources'][number]['recentChecks']; lastFailure?: SubscriptionsView['sources'][number]['lastFailure']; daily?: SubscriptionsView['sources'][number]['daily']; publicationDates?: Record<string,string|null> }[];
+  sources: { registry_id?: string; display_name: string; original_name?: string; platform?: string; categoryId?: string; verification_status: string; subscriptionStatus?: string; collectionReceipt?: Pick<SubscriptionsView['sources'][number], 'status'|'lastAttempt'|'lastSuccess'|'nextDue'|'imported'|'pending'> & {kind?:string}; enabled?: boolean; collectionStatus?: string; collectionIssue?: string; recentChecks?: SubscriptionsView['sources'][number]['recentChecks']; lastFailure?: SubscriptionsView['sources'][number]['lastFailure']; daily?: SubscriptionsView['sources'][number]['daily']; publicationDates?: Record<string,string|null> }[];
   collectionScope?: CollectionScope;
   catchupDays?: number;
   collectionStartedAt?: string;

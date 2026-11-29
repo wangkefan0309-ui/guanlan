@@ -1,9 +1,9 @@
 import { z } from 'zod';
 import { webUrl } from './model';
-import { subscriptionConfigSchema, type SubscriptionConfig } from './subscriptions';
+import { subscriptionConfigSchema, syndicationKindSchema, type SubscriptionConfig } from './subscriptions';
 import type { SourceCategory } from './categories';
 
-export const resolvedSourceSchema = z.object({ platform: z.enum(['wechat','youtube','bilibili','rss']), name: z.string().trim().min(1).max(160), accountId: z.string().optional(), feedUrl: webUrl }).strict();
+export const resolvedSourceSchema = z.object({ platform: z.enum(['wechat','youtube','bilibili','rss']), name: z.string().trim().min(1).max(160), accountId: z.string().optional(), feedUrl: webUrl, kind:syndicationKindSchema.optional() }).strict();
 export type ResolvedSource = z.infer<typeof resolvedSourceSchema>;
 /** Use the RSSHub provider explicitly saved on existing UP subscriptions. */
 export function useConfiguredBilibiliFeed(source: ResolvedSource, sources: SubscriptionConfig[]): ResolvedSource {
@@ -23,5 +23,5 @@ export function useConfiguredBilibiliFeed(source: ResolvedSource, sources: Subsc
 }
 export function makeSourceConfig(source: ResolvedSource, category: SourceCategory, name = source.name): SubscriptionConfig {
   return subscriptionConfigSchema.parse({ id: `${{wechat:'WX',youtube:'YT',bilibili:'BL',rss:'RSS'}[source.platform]}-${crypto.randomUUID()}`, platform: source.platform,
-    name, accountName: source.name, accountId: source.accountId, categoryId: category.id, topic: category.topic, enabled: true, feedUrl: source.feedUrl, intervalMinutes: 60, summaryIsBody: false });
+    name, accountName: source.name, accountId: source.accountId, kind: source.kind, categoryId: category.id, topic: category.topic, enabled: true, feedUrl: source.feedUrl, intervalMinutes: 60, summaryIsBody: false });
 }

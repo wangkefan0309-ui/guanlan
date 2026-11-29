@@ -6,11 +6,14 @@ import { subscriptionCheckSchema } from './subscription-health';
 export const collectionScopeSchema = z.enum(['today', 'feed-window']);
 export const catchupDaysSchema = z.number().int().min(0).max(7);
 export type CollectionScope = z.infer<typeof collectionScopeSchema>;
+export const syndicationKindSchema = z.enum(['bluesky', 'mastodon', 'peertube', 'newsletter', 'podcast']);
+export type SyndicationKind = z.infer<typeof syndicationKindSchema>;
 export const dailyCollectionSchema = z.object({ date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/), eligible: z.number().int().nonnegative(), older: z.number().int().nonnegative(), undated: z.number().int().nonnegative(), future: z.number().int().nonnegative() }).strict();
 
 export const subscriptionConfigSchema = z.object({
   id: z.string().regex(/^(WX|YT|BL|RSS)-(\d{3}|[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12})$/),
   platform: z.enum(['wechat', 'youtube', 'bilibili', 'rss']).default('wechat'),
+  kind: syndicationKindSchema.optional(),
   name: z.string().trim().min(1).max(160).optional(),
   accountName: z.string().trim().min(1).max(160).optional(),
   accountId: z.string().max(120).optional(),
@@ -21,6 +24,7 @@ export const subscriptionConfigSchema = z.object({
   intervalMinutes: z.number().int().min(15).max(1440),
   summaryIsBody: z.boolean().default(false),
 }).strict().superRefine((value, context) => {
+  if (value.kind && value.platform !== 'rss') context.addIssue({ code: 'custom', message: 'Feed type requires an RSS subscription.' });
   if (value.enabled && (!value.feedUrl || !value.topic)) context.addIssue({ code: 'custom', message: '开启订阅需要填写更新链接并选择学习板块' });
   const prefix = { wechat: 'WX-', youtube: 'YT-', bilibili: 'BL-', rss: 'RSS-' }[value.platform];
   if (!value.id.startsWith(prefix)) context.addIssue({ code: 'custom', message: '来源标识与平台不匹配' });

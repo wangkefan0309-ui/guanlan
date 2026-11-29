@@ -4,6 +4,7 @@ import { XMLParser, XMLValidator } from 'fast-xml-parser';
 import { parseHTML } from 'linkedom';
 import { canonicalIdentity, webUrl } from '../core/model';
 import { asRecord, asText, field } from '../core/structured';
+import type { SyndicationKind } from '../core/subscriptions';
 
 const parser = new XMLParser({
   ignoreAttributes: false, attributeNamePrefix: '@', textNodeName: '#text', cdataPropName: '#cdata',
@@ -24,7 +25,7 @@ function array<T>(value: T | T[] | undefined): T[] { return value === undefined 
 function plain(value: string): string { return parseHTML(`<html><body>${value}</body></html>`).document.body.textContent?.replace(/\s+/g, ' ').trim() ?? ''; }
 function escapeHtml(value: string): string { return value.replace(/[&<>"']/g, character => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[character]!); }
 export interface RssEntry { url: string; identity?: string; title: string; publishedAt?: string; bodyHtml: string; summary: string }
-export interface FeedIdentity { platform?: 'wechat' | 'youtube' | 'bilibili' | 'rss'; accountId?: string; expectedName?: string }
+export interface FeedIdentity { platform?: 'wechat' | 'youtube' | 'bilibili' | 'rss'; kind?: SyndicationKind; accountId?: string; expectedName?: string }
 /** Call only after parseRss has validated the same XML. */
 export function feedName(xml: string): string {
   const document: unknown = parser.parse(xml);
@@ -33,7 +34,9 @@ export function feedName(xml: string): string {
   return name;
 }
 export function parseRss(xml: string, responseUrl: string, summaryIsBody = false, source: FeedIdentity = {}): RssEntry[] {
-  if (Buffer.byteLength(xml) > 4_000_000) throw new Error('订阅 XML 超过 4 MB');
+  const podcast=/<(?:itunes:|podcast:)|<enclosure\b[^>]*type=["']audio\//i.test(xml.slice(0,100_000));
+  const maxMb = podcast ? 12 : 4;
+  if (Buffer.byteLength(xml) > maxMb * 1_000_000) throw new Error(`订阅 XML 超过 ${maxMb} MB`);
   if (/<!DOCTYPE|<!ENTITY/i.test(xml)) throw new Error('订阅 XML 不支持 DTD 或自定义实体');
   if (XMLValidator.validate(xml) !== true) throw new Error('订阅 XML 不完整或格式无效');
   const document: unknown = parser.parse(xml);
@@ -49,9 +52,15 @@ export function parseRss(xml: string, responseUrl: string, summaryIsBody = false
     const uri = text(channel?.link);
     if (!channel || !uri || new URL(uri).hostname !== 'space.bilibili.com' || new URL(uri).pathname.replace(/\/$/, '') !== `/${source.accountId}`) throw new Error('B站 UP 身份与配置不匹配');
   }
-  const entries = array(channel ? channel.item : feed?.entry);
+  let entries = array(channel ? channel.item : feed?.entry);
+  if(entries.length>200&&podcast&&entries.length<=5000) {
+    const published=(entry:unknown)=>Date.parse(text(field(entry,'pubDate')??field(entry,'published')))||0;
+    entries=entries.slice().sort((a,b)=>published(b)-published(a)).slice(0,200);
+  }
   if (entries.length > 200) throw new Error('订阅页超过 200 项，请减小上游分页大小');
   const base = new URL(asText(feed?.['@xml:base']) ?? '', responseUrl).toString();
+  const post = source.kind === 'mastodon' || source.kind === 'bluesky';
+  const useDescription = summaryIsBody || post || source.kind === 'podcast' || source.kind === 'peertube';
   const out: RssEntry[] = [];
   for (const value of entries) {
     const entry = asRecord(value);
@@ -73,15 +82,16 @@ export function parseRss(xml: string, responseUrl: string, summaryIsBody = false
         if (type === 'text') bodyHtml = `<p>${escapeHtml(text(content))}</p>`;
         else if (type === 'html' || type === 'xhtml') bodyHtml = text(content);
       }
-      if (!bodyHtml && summaryIsBody) bodyHtml = text(entry.summary);
+      if (!plain(bodyHtml) && useDescription) bodyHtml = text(entry.summary) || bodyHtml;
       const titleType = field(entry.title, '@type');
       if (titleType === 'html' || titleType === 'xhtml') title = plain(title);
     } else {
       const guid = entry.guid;
       link = text(entry.link) || (field(guid, '@isPermaLink') === 'false' ? '' : text(guid));
+      if(!/^https?:\/\//i.test(link)&&podcast){const episode=asText(field(entry.enclosure,'@url'));if(episode)link=episode;}
       if (!link.trim()) throw new Error('RSS 条目缺少原文链接');
       link = new URL(link.trim(), responseUrl).toString();
-      bodyHtml = text(entry['content:encoded']) || (summaryIsBody ? text(entry.description) : '');
+      bodyHtml = text(entry['content:encoded']) || (useDescription ? text(entry.description) : '');
       title = plain(title);
     }
     webUrl.parse(link);
@@ -99,6 +109,7 @@ export function parseRss(xml: string, responseUrl: string, summaryIsBody = false
       link = `https://www.bilibili.com/video/${bvid}`; identity = `bilibili:${bvid}`;
     } else if (source.platform !== 'rss' && articleUrl.hostname !== 'mp.weixin.qq.com') throw new Error('订阅条目必须提供微信公众号原文链接，请关闭上游本地文章链接');
     title = title.replace(/\s+/g, ' ').trim().slice(0, 240);
+    if (!title && source.platform==='rss' && (post || /\/@[^/]+\.rss$/.test(new URL(responseUrl).pathname)||new URL(responseUrl).hostname==='bsky.app'))title=summary.slice(0,160)||plain(bodyHtml).slice(0,160)||'Media post · '+new URL(link).pathname.split('/').filter(Boolean).at(-1);
     if (!title) throw new Error('订阅条目缺少标题');
     // Editing an old Atom entry today does not make it a newly published item.
     const date = text(entry.pubDate) || text(entry.published);

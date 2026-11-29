@@ -1,3 +1,4 @@
+import { feedKindSchema, platformFeed } from './social-feeds';
 import { z } from 'zod';
 import { parseHTML } from 'linkedom';
 import { resolvedSourceSchema, type ResolvedSource } from '../core/source-management';
@@ -13,7 +14,7 @@ export interface DiscoveryDependencies {
   readPage?: (url: string, signal: AbortSignal) => Promise<string>;
 }
 const channelId = /^UC[\w-]{22}$/;
-export const discoveryInputSchema = z.object({ input: z.string().trim().min(1).max(4096) }).strict();
+export const discoveryInputSchema = z.object({ input: z.string().trim().min(1).max(4096), kind:feedKindSchema.default('auto') }).strict();
 
 /** Read channel-owned metadata, never IDs from recommended videos. */
 export function youtubeChannelId(html: string): string {
@@ -36,7 +37,7 @@ export function youtubeChannelId(html: string): string {
   return [...ids][0]!;
 }
 export async function resolveSource(input: unknown, dependencies: DiscoveryDependencies = {}): Promise<ResolvedSource> {
-  const value = discoveryInputSchema.parse(input).input;
+  const {input:value,kind}=discoveryInputSchema.parse(input);
   const url = new URL(webUrl.parse(value));
   if (url.username || url.password) throw new Error('请使用没有用户名和密码的 RSS 或博主主页地址');
   const signal = AbortSignal.timeout(35_000);
@@ -69,9 +70,11 @@ export async function resolveSource(input: unknown, dependencies: DiscoveryDepen
     // A homepage identifies an UP even if the anonymous archive API is currently blocked.
     return resolvedSourceSchema.parse({ platform: 'bilibili', name: known?.display_name ?? `B站 UP ${id}`, accountId: id, feedUrl: `https://space.bilibili.com/${id}` });
   }
-  const response = await read(url.toString(), { signal });
+  const source=await platformFeed(url,kind,address=>(dependencies.readPage??((value,signal)=>fetchPublicHtml(value,0,signal,true,true)))(address,signal));
+  const response = await read(source.feedUrl, { signal });
   if (response.status !== 200) throw new Error('RSS 未返回可读取的更新列表');
-  const entries = parseRss(response.body, response.url, false, { platform: 'rss' });
+  const feedKind = source.kind === 'auto' ? undefined : source.kind;
+  const entries = parseRss(response.body, response.url, false, { platform: 'rss', kind: feedKind });
   const platform = entries.length && entries.every(entry => new URL(entry.url).hostname === 'mp.weixin.qq.com') ? 'wechat' : 'rss';
-  return resolvedSourceSchema.parse({ platform, name: feedName(response.body), feedUrl: url.toString() });
+  return resolvedSourceSchema.parse({ platform, name: feedName(response.body), feedUrl: source.feedUrl, ...(platform === 'rss' && feedKind ? {kind:feedKind} : {}) });
 }

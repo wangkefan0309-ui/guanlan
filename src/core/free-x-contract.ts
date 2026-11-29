@@ -1,8 +1,9 @@
+import {profileGroups} from './x-profile';
 import { z } from 'zod';
 import { discoveryTopicsSchema } from './discovery-topics';
 import { topics, webUrl } from './model';
 
-export const freeXRequestSchema = z.object({ topics: discoveryTopicsSchema }).strict();
+export const freeXRequestSchema = z.object({ topics: discoveryTopicsSchema, groups:profileGroups.optional() }).strict();
 export const freeXPostSchema = z.object({ url: webUrl, topic: z.enum(topics).default('ai-learning') }).strict();
 export const freeXStatusSchema = z.object({
   provider: z.literal('twscrape'), configured: z.boolean(), verified: z.boolean(),

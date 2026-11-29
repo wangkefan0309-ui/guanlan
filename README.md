@@ -2,12 +2,12 @@
   <img src="docs/assets/guanlan-radar.svg" alt="" width="84" height="84">
 </p>
 
-<h1 align="center">Guanlan · An Obsidian workbench for following and reading sources</h1>
+<h1 align="center">Guanlan Reader · An Obsidian workbench for following and reading sources</h1>
 
 <p align="center">Bring the updates you follow, your reading picks, and your notes together in Obsidian. Work with your AI agent to turn what you learn into a personal knowledge base.</p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/version-v0.22.8-31595b" alt="Version: v0.22.8">
+  <img src="https://img.shields.io/badge/version-v0.23.0-31595b" alt="Version: v0.23.0">
   <img src="https://img.shields.io/badge/Obsidian-desktop%201.13%2B-7454aa" alt="Obsidian: Desktop ≥ 1.13">
   <img src="https://img.shields.io/badge/Node.js-22.13%2B-446844" alt="Node.js: ≥ 22.13">
 </p>
@@ -23,6 +23,21 @@ Guanlan is an Obsidian plugin that brings together updates from WeChat Official 
 **Try it locally:** Open **藏卷 → 添加材料 → 导入文件** (Library → Add material → Import file) and choose a Markdown file. Reading, local Markdown or subtitle imports, and reading progress need no account, model, or material service. [What connects to the network, what is sent, and what may cost money](docs/data-and-network.md).
 
 **Optional connections:** The separately run service fetches the sites and feeds you configure. AI features use your configured provider (DeepSeek by default); search may also use Tavily or X. Some feeds, search and model services may require an account or payment. Local import reads the file you select, including files outside the Vault. Claudian handoff is optional and sends only the selected material and task context to Claudian.
+
+## Using Guanlan Reader 0.23
+
+![Today in Guanlan Reader, English interface in a local test vault](docs/assets/reader-english.png)
+
+Open **Today** for updates, discovery and historical picks. Open **Sources** to follow an account and **Library** to continue reading or revisit Wiki handoffs. The interface follows Obsidian’s language. Choose **English** or **简体中文** in Settings → Library and storage.
+
+**Where material goes.** New desktop vaults start with a sibling folder named after the vault. Existing installations keep their current library. To start an external collection, choose a dedicated absolute folder in **External corpus folder** and save. Originals, extracted text, reading progress and discovery receipts live there. Switching libraries leaves the old collection at its original location. Keep the corpus with your backups. A disconnected drive pauses archive access.
+
+**Follow a source.** In Sources → Add source, choose Bluesky, Mastodon, PeerTube, Newsletter/Substack or Podcast RSS and verify its public profile or feed. The collector also supports WeChat RSS, YouTube, Bilibili and ordinary RSS/Atom. Video and podcast descriptions have their own coverage label. The collector computer needs network access to each host. Source receipts show when the collector checked, how many items it saved, and when it will retry. The sync result reports the separate transfer to your reading library.
+
+**Daily X Picks.** Select X Picks in the X settings and connect a provider. The initial quotas are four AI items, three on cognition and three on a third interest. Customize keywords, authors, counts and whether spare places can move between groups. Recommendations use collected evidence, with independent daily histories for mixed discovery and X Picks. A short day can have fewer results. The collector reuses its first daily X search, and preserves unresolved paid requests.
+
+**Read with Claudian.** A direct Wiki handoff produces a reader edition and an agent dossier with searchable evidence and links to integrated topics. An external source registers a small reference manifest in Wiki RAW. Original bytes and their digest stay in the corpus. The handoff requires the configured Claudian integration and the vault’s fanos-raw protocol. Guanlan checks the files and run receipts before showing a completed Wiki.
+
 
 ## Why I built it
 
@@ -40,7 +55,7 @@ Before I open the workbench, I often know I have twenty minutes. Hundreds of unr
 
 **03 / Pick up where I left off**
 
-A platform bookmark remembers that I clicked Save. When I only remember one line from an article I was halfway through two weeks ago, I need a way back to the text. Guanlan stores the reading note, its source and captured original, and where I stopped in Obsidian. The Library filters by source, category, and reading state. Rediscover rotates through older unread saves. Both lead back to the same note and annotations.
+A platform bookmark remembers that I clicked Save. When I only remember one line from an article I was halfway through two weeks ago, I need a way back to the text. Guanlan stores the original, reading note and progress in the active library. The Library filters by source, category, and reading state. Rediscover rotates through older unread saves. Both lead back to the same note and annotations.
 
 **04 / See where an update got stuck**
 
@@ -207,7 +222,7 @@ The **material service process** needs a working network path to each provider. 
 
 ## Interface guide
 
-Screenshots show v0.22.5 in an isolated demo vault with example sources, notes, and recommendations. The plugin's interface is in Chinese, so the guide includes the on-screen labels.
+Screenshots show v0.22.5 in an isolated demo vault with example sources, notes, and recommendations. These historical screenshots show Chinese labels. The current interface also supports English.
 
 ### 来讯 · Updates
 
