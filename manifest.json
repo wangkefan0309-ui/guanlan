@@ -1,7 +1,7 @@
 {
   "id": "source-workbench",
   "name": "Guanlan Reader",
-  "version": "0.23.0",
+  "version": "0.24.0",
   "minAppVersion": "1.13.0",
   "description": "Follow sources, read selected articles and videos, and save them to a local reading library.",
   "author": "Silas",

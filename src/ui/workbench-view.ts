@@ -1,10 +1,11 @@
 import { outputPaths } from '../core/wiki-delivery';
+import { portableWikiPaths } from '../core/portable-wiki';
 import { readerLanguage,uiText } from '../ui/i18n';
 import { canonicalIdentity, coverageLabels, type ReadingItem } from '../core/model';
 import { estimateMinutes, type ReadingLibrary } from '../core/library';
 import { makeDailyPlan, itemKey, beijingDate } from '../core/daily';
 import { defaultCategories } from '../core/categories';
-import { sourcePriorities, updateSourceId } from '../core/updates';
+import { sourcePriority, updateSourceId } from '../core/updates';
 import { discoveryTopics, topicName } from '../core/discovery-topics';
 import { repositoryUrl, type ProjectReportRun } from '../core/project-report';
 import { knowledgePending, type KnowledgeStatus } from '../core/knowledge';
@@ -118,7 +119,7 @@ export class Workbench {
   private historyDate = beijingDate();
   private followingHistoryToday = true;
   private historyWarning = '';
-  private drafts = new Map<string, { progress: ReadingItem['progress']; position: string }>();
+  private drafts = new WeakMap<ReadingLibrary, Map<string, Pick<ReadingItem,'progress'|'position'>>>();
   private expanded = new Set<string>();
 
   constructor(private root: HTMLElement, private host: WorkbenchHost) {
@@ -128,6 +129,8 @@ export class Workbench {
     root.addEventListener('keydown', this.cancelDelete);
     window.addEventListener('pointerup',this.releasePointer,true);window.addEventListener('pointercancel',this.releasePointer,true);
   }
+
+  hasUnsavedProgress(library: ReadingLibrary) { return !!this.drafts.get(library)?.size; }
 
   private showLoading() {
     const loading = el('div', 'sw-loading');
@@ -180,7 +183,7 @@ export class Workbench {
       const [knowledge, conflicts, plan] = await Promise.all([
         this.host.knowledgeStatuses?.(items, library) ?? Promise.resolve(new Map<string, KnowledgeStatus>()),
         library.conflicts(),
-        this.host.buildDailyPlan?.(updatesForDay(items, this.host.sources, this.updateDate), library) ?? Promise.resolve(makeDailyPlan(updatesForDay(items, this.host.sources, this.updateDate))),
+        this.host.buildDailyPlan?.(this.updates(items), library) ?? Promise.resolve(makeDailyPlan(this.updates(items))),
       ]);
       let warning = '';
       let exploration:ExplorationRecommendation[]=[],explorationDays:ExplorationDay[]=[];
@@ -228,7 +231,7 @@ export class Workbench {
     return JSON.stringify({ language:readerLanguage(), root: this.host.library.root, page: this.page, update: this.updateFilter, date:this.updateDate,exploreDate:this.explorationDate, scope:this.host.collectionScope,catchupDays:this.host.catchupDays,started:this.host.collectionStartedAt, reading: this.readingFilter, lane: this.lane, history: this.history,
       items: this.items.map(readingItemSnapshot), trash: this.trash.map(({ item, deletedAt }) => ({ item: readingItemSnapshot(item), deletedAt })),
       batch: [...this.batchIds], batchMode: this.batchMode, confirmingTrash: this.confirmingTrash, knowledge: [...this.knowledge], conflicts: this.conflicts, plan: { ...this.dailyPlan, picks }, exploration, explorationDays:this.explorationDays,readWarning:this.readWarning, historyArchive:this.historyArchive,historyDate:this.historyDate,historyWarning:this.historyWarning,
-      sources: this.host.sources, categories: this.host.categories, message: this.message, error: this.messageError, busy: this.busy,
+      sources: this.host.sources, categories: this.host.categories, newsPreferences:this.host.updatesPreferences,message: this.message, error: this.messageError, busy: this.busy,
       claudian: this.host.claudianReason, configuration: this.host.configurationIssue, sync: this.host.syncSummary, subscriptions: this.host.subscriptionSummary,
       explore: this.host.explorationSummary, autoExplore: this.host.autoExplorationEnabled, exploreLimit: this.host.explorationLimit, exploreTopics: this.host.explorationTopics, x: this.host.xSummary, guide: this.host.guideConfigured, review: this.host.reviewActionLabel, exploreAction: this.host.explorationActionLabel,
       project: this.page === 'projects' ? [this.projectDate, this.projectRun, this.projectReadIssue, this.host.projectConfigured, this.host.projectIssue, this.host.projectPendingSave] : undefined });
@@ -289,7 +292,7 @@ export class Workbench {
     const frame = el('div', 'sw-frame'), nav = el('nav', 'sw-nav'); nav.setAttribute('aria-label', uiText("工作台导航"));
     frame.append(nav);
     nav.append(el('div', 'sw-brand', uiText(WORKBENCH_NAME)));
-    const latest = latestItems(this.items), updates = updatesForDay(this.items, this.host.sources,this.updateDate);
+    const latest = latestItems(this.items), updates = this.updates();
     const counts: Record<Exclude<Page,'projects'>, number> = { updates: new Set(updates.map(item=>updateSourceId(item,this.host.sources))).size, explore: this.exploration.filter(item=>item.run.date===this.explorationDate).length, history: this.historyItems(this.historyArchive.date).length, library: latest.length, knowledge: this.knowledge.size, sources: this.host.sources.length };
     const subnav=el('nav','sw-subnav');
     const section=this.page==='sources'?'sources':['library','knowledge'].includes(this.page)?'library':'updates';
@@ -320,6 +323,7 @@ export class Workbench {
       if (this.host.checkUpdates) actions.append(this.operation(uiText("检查并同步"), () => this.host.checkUpdates!()));
       if(!this.host.checkUpdates)actions.append(this.operation(uiText('同步已采集材料'),()=>this.host.sync()));
       if (this.host.addSource) actions.append(button(uiText("添加来源"), () => this.host.addSource!()));
+      actions.append(button(uiText('来讯设置'),()=>this.host.configure('incoming')));
 
     }
     if (this.page === 'sources') {
@@ -400,7 +404,7 @@ export class Workbench {
     const plan = this.dailyPlan, summary = el('section', 'sw-daily-summary');
     summary.append(el('strong', '', uiText("今天选读 {0} 项 · 约 {1} 分钟", plan.picks.length, plan.totalMinutes)), el('p', 'sw-muted', uiText("阅读预算 {0} 分钟 · {1}", plan.options.budgetMinutes, plan.mode === 'rules' ? uiText("按规则选择正文") : uiText("使用已保存的 AI 评价与短导读"))));
     const actions = el('div', 'sw-actions');
-    const items=updatesForDay(this.items,this.host.sources,this.updateDate),library=this.host.library;
+    const items=this.updates(),library=this.host.library;
     if (this.host.saveDaily) actions.append(this.operation(uiText("打开今日阅读笔记"), () => this.host.saveDailyFor?this.host.saveDailyFor(items,library):this.host.saveDaily!()));
     if (this.host.reviewDaily) {
       const retry = this.host.reviewActionLabel?.startsWith('重试保存');
@@ -427,7 +431,7 @@ export class Workbench {
     const dates = [...new Set([this.historyArchive.date, ...this.historyArchive.days.map(day => day.date)])].sort().reverse();
     const date = select(uiText("历史精选日期"), dates.map(day => [day, `${day}${day === this.historyArchive.date ? uiText(" · 今天") : ''}`]), this.historyDate);
     date.addEventListener('change', () => { this.historyDate = date.value; this.followingHistoryToday = date.value === this.historyArchive.date; this.selected = null; this.render(); });
-    const actions = el('div', 'sw-actions'); actions.append(date, this.operation(uiText("刷新历史精选"), () => this.refresh(), uiText("历史精选已刷新")), button(uiText("调整每日数量"), () => this.host.configure('daily'))); section.append(actions); main.append(section);
+    const actions = el('div', 'sw-actions'); actions.append(date, this.operation(uiText("刷新历史精选"), () => this.refresh(), uiText("历史精选已刷新")), button(uiText("拾遗设置"), () => this.host.configure('history'))); section.append(actions); main.append(section);
   }
   private chooseUpdateDay(day:string,key?:string){
     if(!validDay(day)||day>beijingDate())return;this.updateDate=day;this.followingToday=day===beijingDate();this.updateCalendar.open=false;this.selected=key??null;
@@ -435,8 +439,8 @@ export class Workbench {
     this.updateFilter='all';this.query='';this.category='';this.source='';this.renderedSnapshot='';void this.refresh().then(()=>{this.root.scrollTop=0;this.root.querySelector<HTMLButtonElement>('[data-focus-key="calendar:更新日期"]')?.focus({preventScroll:true});});
   }
   private renderDates(main:HTMLElement){
-    const today=beijingDate(),days=archiveDays(this.items,this.host.sources,this.host.collectionStartedAt),updates=updatesForDay(this.items,this.host.sources,this.updateDate);
-    const byDay=updatesByDay(this.items,this.host.sources,today);
+    const today=beijingDate(),days=archiveDays(this.items,this.host.sources,this.host.collectionStartedAt),updates=this.updates();
+    const byDay=updatesByDay(this.items,this.host.sources,today,this.host.updatesPreferences);
     const section=el('section','sw-date-pages');section.setAttribute('aria-label',uiText("按日期查看更新"));
     const bar=el('div','sw-date-bar'),title=el('div');
     const accounts=new Set(updates.map(item=>updateSourceId(item,this.host.sources)).filter(Boolean));
@@ -459,11 +463,12 @@ export class Workbench {
     search.addEventListener('input',()=>{this.archiveQuery=search.value;draw();});draw();section.append(history);
     main.append(section);
   }
+  private updates(items=this.items,date=this.updateDate) { return updatesForDay(items,this.host.sources,date,this.host.updatesPreferences); }
   private baseItems() {
     if (this.page === 'history') return this.historyItems(this.historyDate);
     if (this.page === 'knowledge') return this.items.filter(item => { const status = this.knowledge.get(itemKey(item)); return status && (!this.lane || knowledgeLane(status) === this.lane); }).slice().reverse();
     if (this.page === 'updates') {
-      const updates = updatesForDay(this.items, this.host.sources,this.updateDate);
+      const updates = this.updates();
       if (this.updateFilter === 'today') {const keys=new Set(updates.map(itemKey));return this.dailyPlan.picks.map(pick => pick.item).filter(item=>keys.has(itemKey(item)));}
       return this.updateFilter === 'videos' ? updates.filter(isVideoMaterial).sort((a, b) => Date.parse(b.publishedAt ?? b.capturedAt) - Date.parse(a.publishedAt ?? a.capturedAt)) : updates;
     }
@@ -472,14 +477,16 @@ export class Workbench {
     return items.filter(item => this.readingFilter === 'all' || item.progress === this.readingFilter).slice().reverse();
   }
   private visibleItems() {
+    const query = this.query.trim().normalize('NFKC').toLocaleLowerCase();
     return this.baseItems().filter(item => {
       const category = currentCategory(item, this.host.sources, this.categories());
+      const topics = this.page === 'knowledge' ? this.knowledge.get(itemKey(item))?.topics?.join(' ') ?? '' : '';
       return (!this.category || this.category === category.id) && (!this.source || updateSourceId(item, this.host.sources) === this.source) &&
-        `${item.title} ${item.source} ${category.name}`.toLocaleLowerCase().includes(this.query.trim().toLocaleLowerCase());
+        `${item.title} ${item.source} ${category.name} ${topics}`.normalize('NFKC').toLocaleLowerCase().includes(query);
     });
   }
   private assertSavedFor(ids: string[], library: ReadingLibrary) {
-    if (this.items.some(item => ids.includes(item.id) && this.drafts.has(`${library.root}:${itemKey(item)}`))) throw new Error(uiText("选中的材料有未保存的阅读进度，请先保存后再管理"));
+    if (this.items.some(item => ids.includes(item.id) && this.drafts.get(library)?.has(itemKey(item)))) throw new Error(uiText("选中的材料有未保存的阅读进度，请先保存后再管理"));
   }
   private renderMaterialManagement(main: HTMLElement, library: ReadingLibrary) {
     const bar = el('section', 'sw-material-management'); bar.setAttribute('aria-label', uiText("材料管理"));
@@ -516,7 +523,7 @@ export class Workbench {
     if (!categories.some(c => c.id === this.category)) this.category = '';
     if (!this.host.sources.some(s => s.registry_id === this.source)) this.source = '';
     const filters = el('div', 'sw-filters'), search = el('input', 'sw-search');
-    search.type = 'search'; search.placeholder = uiText("搜索标题、来源或分类"); search.setAttribute('aria-label', uiText("搜索材料")); search.value = this.query;
+    search.type = 'search'; search.placeholder = this.page==='knowledge'?uiText('搜索知识主题、标题或来源'):uiText("搜索标题、来源或分类"); search.setAttribute('aria-label', uiText("搜索材料")); search.value = this.query;
     const category = select(uiText("按分类筛选"), [['', uiText("全部分类")], ...categories.map(c => [c.id, c.name] as [string, string])], this.category);
     const source = select(uiText("按来源筛选"), [['', uiText("全部来源")], ...this.host.sources.filter(s => s.registry_id).map(s => [s.registry_id!, s.display_name] as [string, string])], this.source);
     filters.append(search, category, source); main.append(filters);
@@ -533,9 +540,10 @@ export class Workbench {
       const restorePosition=preservePosition?capturePosition(this.root):()=>{};
       const visible = this.visibleItems();
       if (!visible.some(item => itemKey(item) === this.selected)) this.selected = null;
-      const grouped=this.page==='updates'&&this.updateFilter!=='today'&&!this.query&&!this.source;
+      const preview=this.host.updatesPreferences?.preview??1;
+      const grouped=this.page==='updates'&&this.host.updatesPreferences?.order!=='newest'&&this.updateFilter!=='today'&&!this.query&&!this.source;
       const groups=new Map<string,ReadingItem[]>();if(grouped)for(const item of visible){const id=updateSourceId(item,this.host.sources)!;groups.set(id,[...(groups.get(id)??[]),item]);}
-      result.textContent = grouped?uiText("已收录 {0} 个来源的 {1} 项内容，先看每个来源的最新一项", groups.size, visible.length):uiText("显示 {0} 项{1}", visible.length, this.page === 'library' && this.history ? uiText(" · 含历史版本") : '');
+      result.textContent = grouped?uiText("显示 {0} 个来源的 {1} 项内容，每个来源先展示最多 {2} 项", groups.size, visible.length,preview):uiText("显示 {0} 项{1}", visible.length, this.page === 'library' && this.history ? uiText(" · 含历史版本") : '');
       content.classList.toggle('has-selection', !!this.selected);
       const children=document.createDocumentFragment();detail.replaceChildren(); detail.hidden = !this.selected;
       if (!visible.length){const empty=el('div');this.emptyReading(empty);children.append(empty);}
@@ -545,8 +553,8 @@ export class Workbench {
       });
       if(grouped)for(const[id,entries]of groups){const group=el('section','sw-update-group'),name=this.host.sources.find(source=>source.registry_id===id)?.display_name??entries[0]!.source;
         group.dataset.sourceId=id;const heading=el('h3','sw-update-group-title');heading.append(el('span','sw-update-source-name',name),el('span','sw-update-source-count',uiText("{0} 项更新", entries.length)));group.append(heading);const expanded=this.expandedSources.has(`${this.updateDate}:${id}`);
-        for(const item of expanded?entries:entries.slice(0,1))group.append(cardFor(item));
-        if(entries.length>1){const toggle=button(expanded?uiText("收起其他更新"):uiText("展开本日全部 {0} 项", entries.length),()=>{const key=`${this.updateDate}:${id}`;if(expanded)this.expandedSources.delete(key);else this.expandedSources.add(key);draw();},'sw-text-button sw-expand-updates');toggle.dataset.focusKey=`source:${id}:expand`;toggle.setAttribute('aria-expanded',String(expanded));group.append(toggle);}
+        for(const item of expanded?entries:entries.slice(0,preview))group.append(cardFor(item));
+        if(entries.length>preview){const toggle=button(expanded?uiText("收起其他更新"):uiText("展开本日全部 {0} 项", entries.length),()=>{const key=`${this.updateDate}:${id}`;if(expanded)this.expandedSources.delete(key);else this.expandedSources.add(key);draw();},'sw-text-button sw-expand-updates');toggle.dataset.focusKey=`source:${id}:expand`;toggle.setAttribute('aria-expanded',String(expanded));group.append(toggle);}
         children.append(group);
       }else {
         const limited=this.page==='library';this.readingOffset=Math.min(this.readingOffset,Math.max(0,Math.floor((visible.length-1)/libraryPageSize)*libraryPageSize));
@@ -597,7 +605,7 @@ export class Workbench {
     }
     const meta = el('div', 'sw-card-meta');const group=currentCategory(item,this.host.sources,this.categories()).name;
     meta.append(el('span','sw-topic',`${updateSourceId(item,this.host.sources)?uiText("来源分组"):uiText("分类")} · ${group}`), el('span', '', uiText(publicationLabel(item))));
-    if (this.page === 'updates' && this.updateFilter === 'all') { const priority = sourcePriorities[updateSourceId(item, this.host.sources) ?? '']; if (priority) meta.append(el('span', '', uiText("优先级 {0}", priority))); }
+    if (this.page === 'updates' && this.updateFilter === 'all') { const priority = sourcePriority(updateSourceId(item,this.host.sources),this.host.sources); if (priority) meta.append(el('span', '', uiText("优先级 {0}", priority))); }
     const title = button(item.title, choose, 'sw-card-title'); title.setAttribute('aria-label', item.title); title.setAttribute('aria-expanded', String(this.selected === key));
     card.append(meta, title);
     const pick = this.page === 'updates' && this.updateFilter === 'today' ? this.dailyPlan.picks.find(p => itemKey(p.item) === key) : undefined;
@@ -613,6 +621,7 @@ export class Workbench {
     else if (item.guideKind === 'ai' && guide) card.append(el('small', 'sw-guide-scope', uiText("AI 短导读")));
     const status = this.knowledge.get(key);
     if (status) card.append(el('p', `sw-knowledge-label ${knowledgeLane(status) === 'issue' ? 'is-error' : ''}`, uiText(status.label)));
+    if (this.page === 'knowledge' && status?.topics?.length) card.append(el('small','sw-muted',status.topics.join(' · ')));
     const footer = el('div', 'sw-card-footer'); footer.append(el('span', '', item.source), el('span', 'sw-chip', video ? uiText("视频 · 未取得文字稿") : isVideoMaterial(item)?uiText("视频 · 已有文字稿"):uiText(coverageLabels[item.coverage])), el('span', '', uiText(progressLabels[item.progress])));
     if (!video && item.coverage !== 'metadata') footer.append(el('span', '', uiText("正文约 {0} 分钟", estimateMinutes(item.body))));
     if (this.latestVersions.get(item.id) !== item.version) footer.append(el('span', 'sw-chip', uiText("历史版本")));
@@ -626,7 +635,7 @@ export class Workbench {
     else actions.append(this.operation(item.coverage === 'metadata' ? uiText("打开链接笔记") : uiText("阅读正文"), () => this.host.openFile(item.path), '', 'sw-text-button'));
     if(!video&&isVideoMaterial(item)&&item.url)actions.append(button(uiText("观看原视频 ↗"),()=>this.host.openOriginal(item.url!),'sw-text-button'));
     if (!(this.page === 'library' && this.readingFilter === 'trash') && (item.progress === 'unread' || item.progress === 'later')) actions.append(this.operation(item.progress === 'later' ? uiText("移回未读") : uiText("稍后读"), async () => {
-      const draft = this.drafts.get(`${library.root}:${key}`);
+      const draft = this.drafts.get(library)?.get(key);
       if (draft) throw new Error(uiText("这份材料有未保存的进度，请先在详情中保存"));
       await library.updateProgress(item.id, item.version, item.progress === 'later' ? 'unread' : 'later', item.position);
     }, uiText("阅读进度已保存"), 'sw-text-button'));
@@ -652,16 +661,18 @@ export class Workbench {
       detail.append(button(isVideoMaterial(item) ? uiText("打开原视频 ↗") : uiText("打开原文 ↗"), () => this.host.openOriginal(url), 'sw-button sw-primary sw-full'));
     } else detail.append(this.operation(uiText("打开正文笔记 ↗"), () => this.host.openFile(item.path), '', 'sw-button sw-primary sw-full'));
     const reading = el('section', 'sw-detail-section'); reading.append(el('h3', '', uiText("阅读进度")));
-    const draft = this.drafts.get(draftKey), progress = select(uiText("阅读状态"), Object.entries(progressLabels), draft?.progress ?? item.progress);
+    let drafts = this.drafts.get(library);
+    if (!drafts) { drafts = new Map(); this.drafts.set(library,drafts); }
+    const draft = drafts.get(key), progress = select(uiText("阅读状态"), Object.entries(progressLabels), draft?.progress ?? item.progress);
     const position = el('input', 'sw-input'); position.placeholder = uiText("读到哪个标题、段落或页码"); position.setAttribute('aria-label', uiText("阅读位置")); position.maxLength = 1000; position.value = draft?.position ?? item.position;
     const savedLabel = el('small', 'sw-draft-label', draft ? uiText("有未保存的修改") : '');
-    const remember = () => { if(progress.value===item.progress&&position.value===item.position){this.drafts.delete(draftKey);savedLabel.textContent=uiText("阅读进度已保存");}else{this.drafts.set(draftKey, { progress: progress.value as ReadingItem['progress'], position: position.value }); savedLabel.textContent = uiText("有未保存的修改");} };
+    const remember = () => { if(progress.value===item.progress&&position.value===item.position){drafts.delete(key);savedLabel.textContent=uiText("阅读进度已保存");}else{drafts.set(key, { progress: progress.value as ReadingItem['progress'], position: position.value }); savedLabel.textContent = uiText("有未保存的修改");} };
     progress.addEventListener('change', remember); position.addEventListener('input', remember);
     reading.append(progress, position, savedLabel, this.operation(uiText("保存进度"), async () => {
       const savedDraft = { progress: progress.value as ReadingItem['progress'], position: position.value };
       await library.updateProgress(item.id, item.version, savedDraft.progress, savedDraft.position);
-      const current = this.drafts.get(draftKey);
-      if (current?.progress === savedDraft.progress && current?.position === savedDraft.position) this.drafts.delete(draftKey);
+      const current = drafts.get(key);
+      if (current?.progress === savedDraft.progress && current?.position === savedDraft.position) drafts.delete(key);
     }, uiText("阅读进度已保存"), 'sw-button sw-full')); detail.append(reading);
     const knowledge = el('section', 'sw-detail-section'); knowledge.append(el('h3', '', uiText("交给 Claudian 深读")), el('p', 'sw-knowledge-label', status?.label ? uiText(status.label) : uiText("可选入知识流程，先准备讨论底稿")));
     if (status?.issue) knowledge.append(el('p', 'sw-alert', status.issue));
@@ -680,11 +691,11 @@ export class Workbench {
     if (status?.receipt && knowledgePending(status.receipt) && this.host.cancelKnowledge) knowledge.append(this.operation(uiText("取消待处理"), () => this.host.cancelKnowledge!(item, library), '', 'sw-button sw-full'));
     if (item.kind === 'pdf' && this.host.attachPdfText) knowledge.append(this.operation(uiText("补充 PDF 的 Markdown 转换稿"), () => this.host.attachPdfText!(item, library), '', 'sw-button sw-full'));
     knowledge.append(el('p', 'sw-muted', uiText("可先讨论后归纳，或直接根据原文客观整理并写入 Wiki。直接写入无需讨论，也不会加入你的个人观点。"))); detail.append(knowledge);
-    const pair=status?.receipt?.delivery?outputPaths(status.receipt):undefined;
-    const outputs = (status?.outputs ?? []).filter(path => path===pair?.agent || /^08_LLM Wiki\/wiki\//.test(path) || path.startsWith('01_帆OS/'));
+    const pair=status?.receipt?.wikiLocation?portableWikiPaths(status.receipt):status?.receipt?.delivery?outputPaths(status.receipt):undefined;
+    const outputs = (status?.outputs ?? []).filter(path => path===pair?.agent || path===pair?.reader || /^08_LLM Wiki\/wiki\//.test(path) || path.startsWith('01_帆OS/'));
     if (outputs.length && this.host.openKnowledgeFile) {
       const section = el('section', 'sw-detail-section'); section.append(el('h3', '', uiText("已保存的知识")));
-      if(pair)for(const [file,label] of [[pair.reader,'读者稿'],[pair.agent,'Agent 来源档案']] as const){if(outputs.includes(file))section.append(this.operation(uiText(label),()=>this.host.openKnowledgeFile!(file),'','sw-button sw-full'));}
+      if(pair)for(const [file,label] of [[pair.reader,'读者稿'],[pair.agent,'Agent 来源档案']] as const){if(outputs.includes(file))section.append(this.operation(uiText(label),()=>this.host.openKnowledgeFile!(file,status?.receipt??undefined),'','sw-button sw-full'));}
       for (const path of outputs.filter(p=>p!==pair?.reader&&p!==pair?.agent)) section.append(this.operation(`${path.startsWith('01_帆OS/') ? uiText("查看晋升结果") : uiText("阅读 Wiki")} · ${path.split('/').at(-1)!.replace(/\.md$/i, '')}`, () => this.host.openKnowledgeFile!(path), '', 'sw-button sw-full'));
       detail.append(section);
     }
@@ -699,7 +710,7 @@ export class Workbench {
     for (const conflict of this.conflicts.filter(c => c.includes(item.path))) detail.append(el('p', 'sw-alert', conflict));
     const recovery = this.details(uiText("接续记录与恢复"), `recovery:${draftKey}`);
     if (status?.receipt) recovery.append(this.operation(uiText("打开接续笔记"), () => this.host.openFile(status.receipt!.taskPath), '', 'sw-button sw-full'));
-    if (status?.runId && !status.issue && this.host.recoverKnowledge) {
+    if ((status?.runId||status?.receipt?.wikiLocation&&status.receipt.submittedAt) && !status.issue && this.host.recoverKnowledge) {
       recovery.append(el('p', 'sw-muted', uiText("原会话丢失或无法继续时，从已核对的回执恢复。")));
       const node = this.operation(uiText("原会话无法继续：从回执恢复"), () => this.host.recoverKnowledge!(item, library), '', 'sw-button sw-full'); node.disabled ||= !!this.host.claudianReason; recovery.append(node);
     }
@@ -742,7 +753,7 @@ export class Workbench {
           toggle.setAttribute('role', 'switch'); toggle.setAttribute('aria-checked', String(enabled)); toggle.setAttribute('aria-label', uiText("{0}订阅开关", source.display_name));
           toggle.title = enabled ? uiText("点击关闭订阅，停止抓取") : uiText("点击重新开启订阅"); controls.append(toggle);
         }
-        controls.append(button(uiText("看已收录更新"), () => { this.go('updates');const id=source.registry_id??'',day=archiveDays(this.items,this.host.sources,this.host.collectionStartedAt).find(day=>updatesForDay(this.items,this.host.sources,day).some(item=>updateSourceId(item,this.host.sources)===id))??beijingDate();this.updateDate=day;this.followingToday=day===beijingDate();this.source=id;this.updateFilter='all';this.renderedSnapshot='';void this.refresh();})); row.append(text, controls); section.append(row);
+        controls.append(button(uiText("看已收录更新"), () => { this.go('updates');const id=source.registry_id??'',day=archiveDays(this.items,this.host.sources,this.host.collectionStartedAt).find(day=>this.updates(this.items,day).some(item=>updateSourceId(item,this.host.sources)===id))??beijingDate();this.updateDate=day;this.followingToday=day===beijingDate();this.source=id;this.updateFilter='all';this.renderedSnapshot='';void this.refresh();})); row.append(text, controls); section.append(row);
       }
       main.append(section);
     }
@@ -767,6 +778,7 @@ export class Workbench {
     });
     label.append(input); dateBar.append(label);
     if (!isToday) dateBar.append(button(uiText('回到今天'), () => this.go('projects')));
+    dateBar.append(button(uiText('项目拆解设置'), () => this.host.configure('projects')));
     main.append(dateBar);
     const run = this.projectRun?.date === this.projectDate ? this.projectRun : undefined;
     const report = run?.report;

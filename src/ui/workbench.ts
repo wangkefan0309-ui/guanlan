@@ -7,17 +7,19 @@ import type { SourceCategory } from '../core/categories';
 import type { ExplorationRecommendation,ExplorationArchive } from '../core/exploration';
 import type { DiscoveryTopic } from '../core/discovery-topics';
 import type { ProjectReportRun } from '../core/project-report';
-import type { KnowledgeMode, KnowledgeStatus } from '../core/knowledge';
+import type { KnowledgeMode, KnowledgeReceipt, KnowledgeStatus } from '../core/knowledge';
+import type { UpdatesPreferences } from '../core/reading-preferences';
+import type { UpdateSource } from '../core/updates';
 import type { CollectionScope, SubscriptionsView } from '../core/subscriptions';
 
-export type SettingsSection = 'storage' | 'connection' | 'daily' | 'exploration' | 'x' | 'updates' | 'claudian';
+export type SettingsSection = 'storage' | 'connection' | 'daily' | 'history' | 'incoming' | 'exploration' | 'projects' | 'x' | 'updates' | 'claudian';
 export interface WorkbenchHost {
   claudianReason?:string;
   configurationIssue?:string;
   handoffExploration?(item:ExplorationRecommendation,mode?:KnowledgeMode):Promise<string>;
   handoffKnowledge?(item:ReadingItem,library:ReadingLibrary,mode?:KnowledgeMode):Promise<string>;
   knowledgeStatuses?(items:ReadingItem[],library:ReadingLibrary):Promise<Map<string,KnowledgeStatus>>;
-  openKnowledgeFile?(path:string):Promise<void>;
+  openKnowledgeFile?(path:string,receipt?:KnowledgeReceipt):Promise<void>;
   collectTranscript?(url:string,topic:ReadingItem['topic'],library:ReadingLibrary):Promise<string>;
   attachPdfText?(item:ReadingItem,library:ReadingLibrary):Promise<string>;
   handoffVideo?(item:ReadingItem,library:ReadingLibrary,mode?:KnowledgeMode):Promise<string>;
@@ -25,7 +27,8 @@ export interface WorkbenchHost {
   recoverKnowledge?(item:ReadingItem,library:ReadingLibrary):Promise<string>;
   libraryDisplayPath?:string;
   library: ReadingLibrary;
-  sources: { registry_id?: string; display_name: string; original_name?: string; platform?: string; categoryId?: string; verification_status: string; subscriptionStatus?: string; collectionReceipt?: Pick<SubscriptionsView['sources'][number], 'status'|'lastAttempt'|'lastSuccess'|'nextDue'|'imported'|'pending'> & {kind?:string}; enabled?: boolean; collectionStatus?: string; collectionIssue?: string; recentChecks?: SubscriptionsView['sources'][number]['recentChecks']; lastFailure?: SubscriptionsView['sources'][number]['lastFailure']; daily?: SubscriptionsView['sources'][number]['daily']; publicationDates?: Record<string,string|null> }[];
+  sources: (UpdateSource & { categoryId?: string; verification_status: string; subscriptionStatus?: string; collectionReceipt?: Pick<SubscriptionsView['sources'][number], 'status'|'lastAttempt'|'lastSuccess'|'nextDue'|'imported'|'pending'|'filtered'> & {kind?:string}; enabled?: boolean; collectionStatus?: string; collectionIssue?: string; recentChecks?: SubscriptionsView['sources'][number]['recentChecks']; lastFailure?: SubscriptionsView['sources'][number]['lastFailure']; daily?: SubscriptionsView['sources'][number]['daily'] })[];
+  updatesPreferences?:UpdatesPreferences;
   collectionScope?: CollectionScope;
   catchupDays?: number;
   collectionStartedAt?: string;

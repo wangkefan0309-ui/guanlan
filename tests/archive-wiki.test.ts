@@ -8,6 +8,9 @@ import { hash } from '../src/core/model';
 import { outputPaths } from '../src/core/wiki-delivery';
 import { DiskArchive } from '../src/plugin/disk-archive';
 import { DirectoryStore } from '../src/server/store';
+import { portableWikiPaths, portableWikiStagingRoot } from '../src/core/portable-wiki';
+import { WikiFolder, wikiTarget } from '../src/plugin/wiki-folder';
+import { copyVaultCorpus } from '../src/plugin/corpus-copy';
 
 const prefix = 'guanlan-archive-test-';
 const run = 'RUN-20261012-120000-abcdef';
@@ -100,6 +103,76 @@ async function completedDelivery() {
   const status = () => selected.pipeline.status(selected.item, vault);
   return { ...selected, status, record, topic, reader, agent, dossier, events };
 }
+
+it.each(['vault','external'] as const)('配置 %s 知识库，核验当前字幕的逐字证据与时间码', async placement => {
+  const vault=new DirectoryStore(vaultPath), library=new ReadingLibrary(vault,'Library');
+  const text='[00:00:05—00:00:15]\n第一轮复习只有两个人能指出改动的条件。\n\n[00:03:00—00:03:20]\n大家改用另一道题来试有没有学会。';
+  const item=await library.import({ title:'中文字幕', identity:'fixture:portable', source:'测试', topic:'cognition', kind:'markdown',
+    capturedAt:'2026-12-01T12:00:00Z', coverage:'partial', body:text, original:{extension:'srt',base64:Buffer.from(text).toString('base64')} });
+  const corpus=[path.join(vaultPath,'Library')], requested=placement==='external'?path.join(sandbox,'My Wiki'):'Notes/观澜';
+  const target=await wikiTarget(vaultPath,'.obsidian',requested,corpus);
+  const shelf=new WikiFolder(target), destination=new DirectoryStore(target.basePath);
+  const pipeline=new KnowledgePipeline(vault,library.root,undefined,{taskFiles:vault,language:()=> 'zh',wikiFiles:async where=>{
+    expect(where).toBe(target.location);return shelf;
+  }});
+  const receipt=await pipeline.prepare(item,target);
+  const task=(await vault.read(receipt.taskPath))!;
+  const stage=placement==='external'?portableWikiStagingRoot(receipt.taskPath):target.location;
+  expect(task).toContain(stage);
+  expect(task).toContain('第一次用术语时用一句家常话解释');
+  await pipeline.markSubmitted(item);
+  const {raw,reader,agent}=portableWikiPaths(receipt);
+  const note='# 条件一变，看看还能不能解释\n\n先换一道题。';
+  const evidence={quote:'第一轮复习只有两个人能指出改动的条件。',claim:'这是第一轮的小组记录。',timestamp:'00:03:00'};
+  const dossier={schema:1,id:receipt.id,version:receipt.version,sourceId:receipt.sourceId,originalHash:receipt.originalHash,referenceHash:receipt.referenceHash,
+    textHash:receipt.textHash,readerHash:await hash(note),coverage:'partial',topics:['学习方法'],evidence:[evidence],unresolved:[]};
+  await vault.writeBinary(stage+'/'+raw,(await vault.readBinary(receipt.referencePath!))!);
+  await vault.write(stage+'/'+reader,note);
+  await vault.write(stage+'/'+agent,JSON.stringify(dossier));
+  if(placement==='external'){
+    expect((await pipeline.status(item,vault)).outputs).toEqual([]);
+    expect(await shelf.readBinary(raw)).toBeNull();
+    await pipeline.chooseMode(item,'direct-wiki');
+    await pipeline.markWikiSubmitted(item);
+  }
+  expect((await pipeline.status(item,vault)).issue).toContain('时间码');
+  evidence.timestamp='00:00:05';await vault.write(stage+'/'+agent,JSON.stringify(dossier));
+  if(placement==='external'){
+    await destination.write(reader,'不覆盖用户原来的笔记');
+    expect((await pipeline.status(item,vault)).issue).toContain('已保留');
+    expect(await destination.read(reader)).toBe('不覆盖用户原来的笔记');
+    expect(await shelf.readBinary(raw)).toBeNull();
+    await destination.write(reader,note);
+  }
+  expect(await pipeline.status(item,vault)).toMatchObject({label:'Wiki 已归纳',outputs:[reader,agent],topics:['学习方法']});
+  expect(await destination.read(reader)).toBe(note);
+  const other=await wikiTarget(vaultPath,'.obsidian','New Wiki',corpus);
+  expect((await pipeline.prepare(item,other)).wikiLocation).toBe(target.location);
+  await expect(wikiTarget(vaultPath,'.obsidian','Library/Shared',corpus)).rejects.toThrow();
+  await expect(wikiTarget(vaultPath,'.obsidian','../Outside',corpus)).rejects.toThrow();
+});
+
+it('从旧语料库复制索引与接续，核对原件和旧引用，保留实际修改过的提取稿', async () => {
+  const vault=new DirectoryStore(vaultPath), old=new ReadingLibrary(vault,'Library');
+  const item=await old.import({title:'旧材料',identity:'fixture:old-path',source:'测试',topic:'cognition',kind:'markdown',
+    body:'原稿里的两条具体建议。',coverage:'full',capturedAt:'2026-12-01T12:00:00Z',original:{extension:'md',base64:Buffer.from('历史原件').toString('base64')}});
+  await old.updateProgress(item.id,item.version,'reading','第二条');
+  const pipeline=new KnowledgePipeline(vault,old.root);
+  const receipt=await pipeline.prepare(item);
+  await vault.write(receipt.textPath,'这是用户编辑过的版本。');
+  const archive=new DiskArchive(vaultPath,archivePath,'Library',undefined,old.root);
+  const copied=await copyVaultCorpus(vaultPath,old.root,archive);
+  expect(copied).toMatchObject({versions:1,recovered:1});
+  const restored=new ReadingLibrary(archive,archive.root);
+  expect((await restored.list())[0]).toMatchObject({path:item.path,version:item.version,position:'第二条'});
+  expect(await hash((await archive.readBinary(receipt.textPath))!)).toBe(receipt.textHash);
+  expect(await vault.read(receipt.textPath)).toBe('这是用户编辑过的版本。');
+  const folder=path.dirname(archive.location('Library/迁移保留/snapshot.md'));
+  expect(await fs.readFile(path.join(folder,(await fs.readdir(folder))[0]!),'utf8')).toBe('这是用户编辑过的版本。');
+  expect(await copyVaultCorpus(vaultPath,old.root,archive)).toEqual(copied);
+  await expect(new DiskArchive(vaultPath,archivePath,'Library').connect(false)).rejects.toThrow();
+  await expect(new DiskArchive(vaultPath,archivePath,'Library',undefined,old.root).connect(false)).resolves.toBeUndefined();
+});
 
 describe('External corpus on disk', () => {
   it('stores corpus bytes outside the vault and restores the selected material on restart', async () => {

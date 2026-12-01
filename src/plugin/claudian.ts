@@ -1,5 +1,6 @@
 import { readerLanguage, uiText } from '../ui/i18n';
 import { readerWriting } from '../core/reader-writing';
+import type { WikiTarget } from '../core/portable-wiki';
 import type { App } from 'obsidian';
 import { knowledgePending, type KnowledgeMode, type KnowledgePipeline, type KnowledgeReceipt } from '../core/knowledge';
 import type { ReadingItem } from '../core/model';
@@ -95,6 +96,7 @@ function createdConversationId(value: unknown): string | undefined {
 // adapter separate, capability checked, and fail closed until a local check passes.
 export class ClaudianBridge {
   private queue:Promise<unknown>=Promise.resolve();
+  private dispatches=0;
   private verified?:CompatibilityReceipt;
   constructor(private app:App,private verificationStore?:ClaudianVerificationStore){}
   async loadVerification(){
@@ -199,14 +201,24 @@ export class ClaudianBridge {
     if ('issue' in connection) throw new Error(connection.issue);
     return connection.plugin;
   }
-  open(pipeline:KnowledgePipeline,item:ReadingItem,queuedOnly=false,mode?:KnowledgeMode):Promise<string>{
-    const result=this.queue.then(()=>this.openOne(pipeline,item,queuedOnly,mode));this.queue=result.catch(()=>{});return result;
+  hasRunningWork() {
+    if(this.dispatches>0)return true;
+    const plugin=this.registeredPlugin(), host=plugin?.chatHost ?? plugin?.views?.getView?.()?.plugin;
+    if(!host?.getConversationList||!host.conversationLifecycle?.isRunning)return false;
+    return conversationReferences(host).some(conversation=>asText(field(host.getConversationSync?.(conversation.id),'linkedContentPath'))?.includes('/知识接续/')&&host.conversationLifecycle!.isRunning(conversation.id));
+  }
+  open(pipeline:KnowledgePipeline,item:ReadingItem,queuedOnly=false,mode?:KnowledgeMode,target?:WikiTarget):Promise<string>{
+    this.dispatches++;
+    const result=this.queue.then(()=>this.openOne(pipeline,item,queuedOnly,mode,target)).finally(()=>{this.dispatches--;});this.queue=result.catch(()=>{});return result;
   }
   recover(pipeline:KnowledgePipeline,item:ReadingItem):Promise<string>{
+    this.dispatches++;
     const result=this.queue.then(async()=>{
       const reason=this.available();if(reason)throw new Error(reason);
       const receipt=await pipeline.prepare(item);if(!receipt.conversationId)throw new Error(uiText("尚无会话可恢复"));
       const plugin = this.requireConnection();
+      const lifecycle=plugin.chatHost?.conversationLifecycle??plugin.views.getView()?.plugin?.conversationLifecycle;
+      if(lifecycle?.isRunning(receipt.conversationId))throw new Error(uiText('请等原 Claudian 会话结束后再恢复。'));
       const active=plugin.views.getView()?.getTabManager?.()?.getActiveTab?.();
       const last=active?.conversationId===receipt.conversationId?active?.state?.messages?.at(-1):null;
       const rejected = field(last, 'role') === 'assistant' && asList(field(last, 'contentBlocks')).some(block =>
@@ -217,7 +229,7 @@ export class ClaudianBridge {
         if(!selection||/flash/i.test(selection.model))throw new Error(uiText("请在 Claudian 中选择知识加工模型"));
         await plugin.views.activateView();const host=plugin.views.getView()?.plugin;
         if(this.registeredPlugin()!==plugin || !host || this.available())throw Error(uiText("Claudian 接续接口变化；接续笔记已保留"));
-        const title=`RAW 恢复 · ${item.title}`;
+        const title=`${receipt.wikiLocation?uiText('Wiki 恢复'):'RAW 恢复'} · ${item.title}`;
         const orphan = conversationReferences(host).find(c => c.id !== receipt.conversationId && c.title === title
           && field(host.getConversationSync?.(c.id), 'linkedContentPath') === receipt.taskPath);
         const id = orphan?.id ?? createdConversationId(await host.createConversation({
@@ -227,11 +239,11 @@ export class ClaudianBridge {
         await host.renameConversation(id,title);await pipeline.bind(item,id,true);
       }
       return this.openOne(pipeline,item,false);
-    });this.queue=result.catch(()=>{});return result;
+    }).finally(()=>{this.dispatches--;});this.queue=result.catch(()=>{});return result;
   }
-  private async openOne(pipeline:KnowledgePipeline,item:ReadingItem,queuedOnly:boolean,mode?:KnowledgeMode):Promise<string>{
+  private async openOne(pipeline:KnowledgePipeline,item:ReadingItem,queuedOnly:boolean,mode?:KnowledgeMode,target?:WikiTarget):Promise<string>{
     const reason=this.available();if(reason)throw new Error(reason);
-    let receipt=await pipeline.prepare(item);
+    let receipt=await pipeline.prepare(item,target);
     if(mode&&!queuedOnly)receipt=await pipeline.chooseMode(item,mode);
     const wikiFollowup=!!(receipt.submittedAt&&receipt.wikiRequestedAt&&!receipt.wikiSubmittedAt);
     if(queuedOnly&&!knowledgePending(receipt))return uiText("待处理已取消或已提交，没有发送");
@@ -278,7 +290,7 @@ export class ClaudianBridge {
         providerId: selection.providerId, selectedModel: selection.model, linkedContentPath: receipt.taskPath,
       }));
       if(!conversationId)throw new Error(uiText("Claudian 未返回有效会话编号"));
-      await host.renameConversation(conversationId,`RAW · ${item.title}`);
+      await host.renameConversation(conversationId,`${receipt.wikiLocation?'Wiki':'RAW'} · ${item.title}`);
     }
     if(receipt.conversationId!==conversationId){
       // Save the identity before loading/dispatch; subsequent clicks reuse it.
@@ -312,11 +324,14 @@ export class ClaudianBridge {
     // Intent is durable before the native send. Unknown admission is never retried.
     receipt=wikiFollowup?await pipeline.markWikiSubmitted(item):await pipeline.markSubmitted(item,queuedOnly);
     const input = sendController(true);
-    const message = wikiFollowup ? this.directWikiPrompt(receipt,true) : receipt.recovery
+    const message = receipt.wikiLocation
+      ? `读取 [[${receipt.taskPath}|知识接续任务]]，只处理任务点名的版本。${wikiFollowup || receipt.mode==='direct-wiki'&&!receipt.recovery ? '我已明确要求直接归纳，请保存到任务列明的知识库路径并完成核验。' : receipt.recovery ? '本轮仅从任务和已存在的同版本产物恢复上下文。保留现有文件，等待我下一条指令。' : '先给我阅读底稿，等我明确同意后再保存。'}`
+      : wikiFollowup ? this.directWikiPrompt(receipt,true) : receipt.recovery
       ? `这是用户明确选择的跨会话恢复。读取 [[${receipt.taskPath}]] 中的指定材料身份，核对 ${receipt.sourceId} 最新同 run 的来源档案、Wiki 和讨论回执，恢复已有讨论上下文并简短告知当前阶段。只读这些指定文件，不修改任何业务文件或事件，不重新摄入、新建 run、编译或归纳；不访问其他 Vault、Rocker、Inbox、fanOS或个人记忆。等待用户下一条讨论或具体写入指令。`
       : this.prompt(receipt);
     if (!view.appendToActiveInput(message + '\n\n' + readerWriting(readerLanguage()))) throw new Error(uiText("Claudian 未接收接续指令；提交结果待核对，不自动重发"));
     void Promise.resolve(input.sendMessage()).catch(()=>{});
+    if(receipt.wikiLocation&&!receipt.wikiSubmittedAt)return uiText('任务已交到 Claudian，可在此继续讨论或查看实际知识库产物。');
     return receipt.wikiSubmittedAt?uiText("已交给 Claudian 直接归纳 Wiki，无需讨论；完成状态以实际文件和回执为准"):uiText("任务已交到 Claudian；加工进度以 RAW 回执为准，可在此继续讨论");
   }
   private directWikiPrompt(receipt:KnowledgeReceipt,followup=false){

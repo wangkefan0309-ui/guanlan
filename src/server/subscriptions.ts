@@ -15,11 +15,14 @@ import { createBilibiliBrowserReader } from './bilibili-browser';
 import { fetchYoutubePageFeed } from './youtube';
 import { categoriesSchema, defaultCategories } from '../core/categories';
 import { collectionIssueKind, redactCollectionError, subscriptionCheckSchema } from '../core/subscription-health';
+import { articleMatches } from '../core/reading-preferences';
 
 const receiptSchema = z.object({
   config: subscriptionConfigSchema,
   upstreamRetryAt:z.iso.datetime().optional(),phase: z.enum(['waiting', 'running', 'ok', 'error']),
   seen: z.record(z.string().regex(/^[a-f0-9]{64}$/), z.string().regex(/^[a-f0-9]{64}$/)),
+  excluded: z.record(z.string().regex(/^[a-f0-9]{64}$/), z.string().regex(/^[a-f0-9]{64}$/)).optional(),
+  filtered: z.number().int().nonnegative().optional(),
   etag: z.string().nullable(), lastModified: z.string().nullable(), responseUrl: z.string().nullable(),
   lastAttempt: z.string().nullable(), lastSuccess: z.string().nullable(), nextDue: z.string().nullable(),
   lastFullCheck: z.iso.datetime().nullable().default(null),
@@ -32,7 +35,7 @@ const receiptSchema = z.object({
   publicationDates: z.record(z.string(), z.iso.datetime().nullable()).default({}),
   publicationAttempts: z.record(z.string(),z.number().int().nonnegative()).default({}),
 }).strict();
-const stateSchema = z.object({ schema: z.literal(1), revision: z.uuid(), ledgerInstance: z.string().nullable().default(null), sources: z.array(receiptSchema).min(1).max(100), categories: categoriesSchema.default(defaultCategories), collectionScope: collectionScopeSchema.default('feed-window'), collectionStartedAt: z.iso.datetime().optional(), catchupDays: catchupDaysSchema.default(0) }).strict();
+const stateSchema = z.object({ schema: z.literal(1), revision: z.uuid(), ledgerInstance: z.string().nullable().default(null), sources: z.array(receiptSchema).max(100), categories: categoriesSchema.default(defaultCategories), collectionScope: collectionScopeSchema.default('feed-window'), collectionStartedAt: z.iso.datetime().optional(), catchupDays: catchupDaysSchema.default(0) }).strict();
 type State = z.infer<typeof stateSchema>;
 type Receipt = z.infer<typeof receiptSchema>;
 interface Dependencies {
@@ -129,6 +132,7 @@ export class SubscriptionCollector {
         status: !receipt.config.feedUrl ? 'not-configured' : !receipt.config.enabled ? 'paused' : receipt.phase,
         lastAttempt: receipt.lastAttempt, lastSuccess: receipt.lastSuccess, nextDue: receipt.nextDue,
         error: receipt.error, imported: receipt.imported, pending: receipt.pending,
+        filtered: receipt.filtered,
         recentChecks: structuredClone(receipt.recentChecks),
         lastFailure: receipt.lastFailure && structuredClone(receipt.lastFailure),
         catchupImported: receipt.catchupImported || undefined,
@@ -153,7 +157,14 @@ export class SubscriptionCollector {
         if (!previous) return fresh(config);
         if (!policyChanged && JSON.stringify(previous.config) === JSON.stringify(config)) return previous;
         const retain = previous.config.feedUrl === config.feedUrl && previous.config.summaryIsBody === config.summaryIsBody && previous.config.platform === config.platform && previous.config.kind === config.kind && previous.config.accountId === config.accountId;
-        return { ...fresh(config), ...(retain ? { seen: previous.seen, publicationDates: previous.publicationDates, publicationAttempts:previous.publicationAttempts,lastSuccess: previous.lastSuccess, recentChecks: previous.recentChecks, lastFailure: previous.lastFailure } : {}) };
+        if (!retain) return fresh(config);
+        const sameFilter = JSON.stringify(previous.config.articleFilter ?? null) === JSON.stringify(config.articleFilter ?? null);
+        const backedOff = previous.phase === 'error' && !!previous.nextDue && (!!previous.upstreamRetryAt || ['authorization','rate-limit'].includes(collectionIssueKind(previous.error)));
+        return { ...fresh(config), seen: previous.seen, excluded: sameFilter ? previous.excluded : undefined,
+          publicationDates: previous.publicationDates, publicationAttempts: previous.publicationAttempts, lastSuccess: previous.lastSuccess,
+          recentChecks: previous.recentChecks, lastFailure: previous.lastFailure,
+          ...(backedOff ? { phase:previous.phase, failures:previous.failures, lastAttempt:previous.lastAttempt, error:previous.error, nextDue:previous.nextDue, upstreamRetryAt:previous.upstreamRetryAt } : {}),
+        };
       });
       await this.commit({ ...state, revision: crypto.randomUUID(), sources, categories, collectionScope, catchupDays,
         collectionStartedAt: collectionScope === 'today' ? state.collectionStartedAt ?? this.now().toISOString() : state.collectionStartedAt });
@@ -209,7 +220,9 @@ export class SubscriptionCollector {
     const day = beijingDate(this.now());
     let daily = previous.daily?.date === day ? { ...previous.daily } : { date: day, eligible: 0, older: 0, undated: 0, future: 0 };
     if (!await update(receipt => ({ ...receipt, phase: 'running', lastAttempt: this.now().toISOString(), error: '', imported: 0, catchupImported: 0, etag: null, lastModified: null, responseUrl: null }))) return;
-    const seen = { ...previous.seen }; let imported = 0; let pending = 0; let catchupImported = 0;
+    const seen = { ...previous.seen }, excluded = { ...previous.excluded };
+    const matches = articleMatches(config.articleFilter), limit = config.checkLimit ?? 30;
+    let imported = 0, pending = 0, catchupImported = 0, filtered = 0;
     const publicationDates = { ...previous.publicationDates };
     const publicationAttempts={...previous.publicationAttempts};
     try {
@@ -272,11 +285,11 @@ export class SubscriptionCollector {
           return allowed(publicationDates[entry.url] ? { publishedAt: publicationDates[entry.url]! } : entry);
         });
         const candidates = await Promise.all(eligible.map(async entry => ({ entry, key: await hash(entry.url), fingerprint: await hash(JSON.stringify(entry)) })));
-        const changed = candidates.filter(candidate => seen[candidate.key] !== candidate.fingerprint || (scope === 'today' && config.platform === 'wechat' && dayDisposition(candidate.entry, day) === 'today' && !publicationDates[candidate.entry.url]));
-        pending = Math.max(0, changed.length - 30);
+        const changed = candidates.filter(candidate => excluded[candidate.key] !== candidate.fingerprint && (seen[candidate.key] !== candidate.fingerprint || (scope === 'today' && config.platform === 'wechat' && dayDisposition(candidate.entry, day) === 'today' && !publicationDates[candidate.entry.url])));
+        pending = Math.max(0, changed.length - limit);
         // Oldest first when dates are known; reverse newest-first feeds otherwise.
         changed.reverse().sort((a, b) => (scope==='today'&&config.platform==='wechat'?(publicationAttempts[a.key]??0)-(publicationAttempts[b.key]??0):0)||(Date.parse(a.entry.publishedAt ?? '') || 0) - (Date.parse(b.entry.publishedAt ?? '') || 0));
-        for (const candidate of changed.slice(0, 30)) {
+        for (const candidate of changed.slice(0, limit)) {
           signal.throwIfAborted();
           const datedEntry = publicationDates[candidate.entry.url] ? { publishedAt: publicationDates[candidate.entry.url]! } : candidate.entry;
           if (!allowed(datedEntry)) continue;
@@ -300,6 +313,13 @@ export class SubscriptionCollector {
               if (!allowed(material)) { if(!await update(receipt => ({ ...receipt, publicationDates: {...publicationDates} })))return;continue; }
               if (config.platform === 'wechat' && material.coverage === 'metadata') throw new Error(`${config.name ?? config.id}：正文未取得，下次继续检查`);
             }
+            if (!matches(material)) {
+              excluded[candidate.key] = candidate.fingerprint;
+              if (Object.keys(excluded).length > 5000) delete excluded[Object.keys(excluded)[0]!];
+              filtered++;
+              if (!await update(receipt => ({ ...receipt, excluded: { ...excluded }, publicationDates: { ...publicationDates }, filtered }))) return;
+              continue;
+            }
             // Configuration changes during I/O must not acknowledge the old source's results.
             const saved = await this.serial(async () => {
               if (signal.aborted) return null;
@@ -322,7 +342,7 @@ export class SubscriptionCollector {
       }
       const failed = errors.length > 0;
       await update(receipt => ({
-        ...receipt, phase: failed ? 'error' : pending ? 'waiting' : 'ok', imported, pending, catchupImported,
+        ...receipt, phase: failed ? 'error' : pending ? 'waiting' : 'ok', imported, pending, catchupImported, filtered,
         lastFullCheck: response.status === 200 ? this.now().toISOString() : previous.lastFullCheck,
         error: errors.slice(0, 3).join('；').slice(0, 600), failures: failed ? previous.failures + 1 : 0,
         lastSuccess: failed || pending ? receipt.lastSuccess : this.now().toISOString(),

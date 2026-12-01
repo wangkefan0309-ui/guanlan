@@ -2,6 +2,7 @@ import { z } from 'zod';
 import { categoryIdSchema, topics, webUrl } from './model';
 import { categoriesSchema, defaultCategories } from './categories';
 import { subscriptionCheckSchema } from './subscription-health';
+import { articleFilterSchema } from './reading-preferences';
 
 export const collectionScopeSchema = z.enum(['today', 'feed-window']);
 export const catchupDaysSchema = z.number().int().min(0).max(7);
@@ -23,6 +24,9 @@ export const subscriptionConfigSchema = z.object({
   topic: z.enum(topics).nullable(),
   intervalMinutes: z.number().int().min(15).max(1440),
   summaryIsBody: z.boolean().default(false),
+  checkLimit: z.number().int().min(1).max(100).optional(),
+  articleFilter: articleFilterSchema.optional(),
+  priority: z.number().int().min(1).max(4).optional(),
 }).strict().superRefine((value, context) => {
   if (value.kind && value.platform !== 'rss') context.addIssue({ code: 'custom', message: 'Feed type requires an RSS subscription.' });
   if (value.enabled && (!value.feedUrl || !value.topic)) context.addIssue({ code: 'custom', message: '开启订阅需要填写更新链接并选择学习板块' });
@@ -34,7 +38,7 @@ export const subscriptionConfigSchema = z.object({
 export type SubscriptionConfig = z.infer<typeof subscriptionConfigSchema>;
 export const subscriptionUpdateSchema = z.object({
   revision: z.uuid(),
-  sources: z.array(subscriptionConfigSchema).min(1).max(100),
+  sources: z.array(subscriptionConfigSchema).max(100),
   categories: categoriesSchema.optional(),
   collectionScope: collectionScopeSchema.optional(),
   catchupDays: catchupDaysSchema.optional(),
@@ -64,10 +68,11 @@ export const subscriptionsViewSchema = z.object({
     imported: z.number().int().nonnegative(),
     catchupImported: z.number().int().nonnegative().optional(),
     pending: z.number().int().nonnegative(),
+    filtered: z.number().int().nonnegative().optional(),
     collectionMethod: z.enum(['feed', 'direct-api', 'browser', 'public-page']).optional(),
     daily: dailyCollectionSchema.optional(),
     publicationDates: z.record(webUrl, z.iso.datetime().nullable()).optional(),
-  })).min(1).max(100),
+  })).max(100),
 }).strict();
 export type SubscriptionsView = z.infer<typeof subscriptionsViewSchema>;
 

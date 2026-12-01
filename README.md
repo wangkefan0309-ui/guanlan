@@ -7,7 +7,7 @@
 <p align="center">Bring the updates you follow, your reading picks, and your notes together in Obsidian. Work with your AI agent to turn what you learn into a personal knowledge base.</p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/version-v0.23.0-31595b" alt="Version: v0.23.0">
+  <img src="https://img.shields.io/badge/version-v0.24.0-31595b" alt="Version: v0.24.0">
   <img src="https://img.shields.io/badge/Obsidian-desktop%201.13%2B-7454aa" alt="Obsidian: Desktop ≥ 1.13">
   <img src="https://img.shields.io/badge/Node.js-22.13%2B-446844" alt="Node.js: ≥ 22.13">
 </p>
@@ -28,15 +28,15 @@ Guanlan is an Obsidian plugin that brings together updates from WeChat Official 
 
 ![Today in Guanlan Reader, English interface in a local test vault](docs/assets/reader-english.png)
 
-Open **Today** for updates, discovery and historical picks. Open **Sources** to follow an account and **Library** to continue reading or revisit Wiki handoffs. The interface follows Obsidian’s language. Choose **English** or **简体中文** in Settings → Library and storage.
+Open **Today** for updates, discovery, older unread items and a project breakdown. Open **Sources** to follow an account and **Library** to continue reading or revisit Wiki handoffs. Choose English or 简体中文 in Settings → Library and storage.
 
-**Where material goes.** New desktop vaults start with a sibling folder named after the vault. Existing installations keep their current library. To start an external collection, choose a dedicated absolute folder in **External corpus folder** and save. Originals, extracted text, reading progress and discovery receipts live there. Switching libraries leaves the old collection at its original location. Keep the corpus with your backups. A disconnected drive pauses archive access.
+Set the **Corpus path** and **Wiki path** separately under Library and storage. Enter a path relative to your vault or an absolute path to a dedicated folder. Guanlan keeps its own index for originals, extracted text, reading progress and discovery receipts. **Copy and switch** verifies a copy of an existing in-vault corpus before switching to it and keeps the original available for rollback.
 
 **Follow a source.** In Sources → Add source, choose Bluesky, Mastodon, PeerTube, Newsletter/Substack or Podcast RSS and verify its public profile or feed. The collector also supports WeChat RSS, YouTube, Bilibili and ordinary RSS/Atom. Video and podcast descriptions have their own coverage label. The collector computer needs network access to each host. Source receipts show when the collector checked, how many items it saved, and when it will retry. The sync result reports the separate transfer to your reading library.
 
-**Daily X Picks.** Select X Picks in the X settings and connect a provider. The initial quotas are four AI items, three on cognition and three on a third interest. Customize keywords, authors, counts and whether spare places can move between groups. Recommendations use collected evidence, with independent daily histories for mixed discovery and X Picks. A short day can have fewer results. The collector reuses its first daily X search, and preserves unresolved paid requests.
+**Discover** picks 12 items a day by default from public sites and X when connected. Set a target from 11 to 30 and choose areas of interest. When sources come up short, the workbench shows the gap and looks for more public candidates. **Project breakdown** produces one report a day, with a link, source excerpt, a practical use and something to try in your own projects.
 
-**Read with Claudian.** A direct Wiki handoff produces a reader edition and an agent dossier with searchable evidence and links to integrated topics. An external source registers a small reference manifest in Wiki RAW. Original bytes and their digest stay in the corpus. The handoff requires the configured Claudian integration and the vault’s fanos-raw protocol. Guanlan checks the files and run receipts before showing a completed Wiki.
+**Read with Claudian.** After you hand off an item, the chosen Wiki holds a source manifest, a plain-language reader note and a dossier with quotes. You can find the verified results by topic in the workbench. Existing fanos-raw users can leave the Wiki path blank to keep their established workflow. [Knowledge handoff](docs/knowledge-integration.md)
 
 
 ## Why I built it
@@ -258,7 +258,7 @@ Screenshots show v0.22.5 in an isolated demo vault with example sources, notes, 
 
 ![Older unread selections with the date and daily limit controls](docs/screenshots/readme/history.png)
 
-Rediscover rotates through all older unread reading material, two picks per day by default. **历史精选日期** opens prior lists, **刷新历史精选** reloads the saved list, and **调整每日数量** sets 1–5 items starting the next day. **标记已读** removes an item from today's list. Other items get their turn on later days. Reading opens the original note with its annotations and position, with no model call.
+Rediscover rotates through older unread material, two picks per day by default. Use **Rediscover settings** for a daily limit of 1–12, a lookback window, topics, keywords and sorting. Saved lists keep their original selections. Marking an item as read removes it from today's list.
 
 ### 藏卷 · Library
 
@@ -305,12 +305,15 @@ Captured HTML preserves the fetched response. Remote images in Markdown may stil
 
 | Group | What you can change |
 | --- | --- |
-| **阅读目录与文件保存** (Storage) | The library name starts as `09_信息源`. New installations store the corpus alongside the vault. Existing installations retain their storage mode. Set **External corpus folder** to a dedicated absolute path and save to open an independent library. Switch back to reopen older material. |
+| **阅读目录与文件保存** (Storage) | Pick separate corpus and Wiki locations. New installations use a sibling corpus and an in-vault `Guanlan Wiki`. Updates preserve existing locations. |
 | **订阅连接与自动同步** (Connection and sync) | Service address, token, and automatic sync. The interval is 1–60 minutes and defaults to 5. Per-source collection intervals live in subscription management. They default to 60 minutes and range from 15–1440. |
 | **今日阅读与短导读** (Reading and short guides) | The 50-minute, three-item reading list can be set to 5–180 minutes and 1–5 items. Set your learning goals, model address, name, and key. Automatic AI picks start off, with one batch per day by default. Rediscover has its own daily limit. |
-| **兴趣与主动发现** (Discovery) | Toggle automatic discovery, choose among eight topic areas, and change the search provider, keywords, and preferences. The daily default is up to 3 recommendations, adjustable to 1–12. Automatic discovery starts off. |
+| **拾遗 / 来讯** (Rediscover / Updates) | Set topics and keywords separately. Adjust the Rediscover count, lookback and order, and choose the order and first items shown in Updates. |
+| **信源** (Sources) | Set the interval, items checked per run, filters, priority and category per source. |
+| **兴趣与主动发现** (Discovery) | Choose your topics, search provider, keywords and preferences. The daily target is 11–30 items, with a default of 12. |
+| **项目拆解** (Project breakdown) | Set what you want to learn and choose whether to generate the daily report automatically. |
 | **X账号与搜索** (X account and search) | Include or exclude X, and choose a free account connection or a paid provider. **连接X账号** opens a dedicated login window, and **检查X连接** shows connection state. |
-| **Claudian 接续** (Claudian handoff) | Verify the installed version. Choose discussion or direct Wiki handoff for each item. Switching to a different agent or Wiki layout calls for a source change to the bridge and storage contract. |
+| **Claudian 接续** (Claudian handoff) | Verify the installed version. Choose discussion or direct Wiki handoff for each item. |
 | **版本与更新** (Updates) | See the installed version. Check for and install community releases from Obsidian's Community plugins settings. |
 
 Edits are a draft until you click **Save settings**. Set categories per source in Sources. An agent can change the built-in category names, defaults, and scoring rules in source.

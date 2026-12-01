@@ -70,11 +70,13 @@ DeepSeek原生联网不通过`/search`：插件直接请求官方`https://api.de
 
 ## 订阅配置与回执
 
+0.24 的订阅配置可保存 0–100 个来源。每个来源可配置 `checkLimit`（每轮检查 1–100 个候选，省略时为 30）、`articleFilter`（标题和可用摘要或正文的纳入/排除关键词）及 `priority`（1–4，用于来讯分组和拾遗的排序）。`filtered` 单列本轮按关键词跳过的数量，收录和未处理数量仍各自统计。放宽筛选后，可重新检查当前采集窗口内的跳过项。来讯的本地展示过滤独立于后台订阅配置。
+
 v0.16.0内部持久化publicationAttempts，在原文I/O前保存尝试并按次数公平重试，避免失败/未知日期永远占满30项。写回仍核对当时配置与策略，保存失败不确认seen。daily.eligible包含尚未完成核验的RSS候选，不能当作已确认作者当天数量；首页数量以已保存且核验日期的材料计算。
 
 新服务默认 `collectionScope: today`、`catchupDays: 0`；旧状态缺scope按 `feed-window` 兼容。v0.19.2可明确开启前1～7天补收，窗口与 `collectionStartedAt` 共同限定原发布日期，旧配置不自动扩展采集范围。视图在窗口大于0时返回 `catchupDays`，来源本轮实际补收大于0时返回 `catchupImported`（包含在imported内）；0时省略以兼容旧插件顶层严格解析。日计数仍区分当天、旧、未知、未来，补收旧文不会计为当天。公众号候选即使RSS有全文也核对原页面账号/日期/正文，日期失败不回退抓取日，失败不确认seen。跨日和每六小时完整核对均不带条件缓存；其他请求保留正常ETag效率。修改补收窗口与修改scope一样取消旧策略在途任务。同步游标、已有正文和原件保留，日期页按原作者日期归档。
 
-配置字段为 `id`（WX-/YT-/BL-/RSS- 加 UUID，兼容旧三位数字）、`platform`（wechat/youtube/bilibili/rss，旧配置默认 wechat）、可选 `name`、`accountId`、`enabled`、`feedUrl`、`topic`、`intervalMinutes`（15～1440）和 `summaryIsBody`。1～100 项，id 唯一且前缀须匹配平台。YouTube 必填 UC 开头的稳定频道 ID；B站必填数字 UID。开启需更新地址和板块。YouTube配置仍保存规范官方频道Atom地址，验证保存Key后采集器优先官方Data API，失败才使用Atom/公开主页；B站支持对应 UID 的官方空间 URL 或 RSS。`summaryIsBody: true` 只用于操作者已核对上游将正文放入摘要字段的情形；工作台常规设置保持 false。
+订阅来源使用 `id`（WX-/YT-/BL-/RSS- 加 UUID，兼容旧三位数字）、`platform`（wechat/youtube/bilibili/rss，旧配置默认 wechat）、可选 `name`、`accountId`、`enabled`、`feedUrl`、`topic`、`intervalMinutes`（15～1440）和 `summaryIsBody`。id 唯一且前缀须匹配平台。YouTube 必填 UC 开头的稳定频道 ID；B站必填数字 UID。开启需更新地址和板块。YouTube配置仍保存规范官方频道Atom地址，验证保存Key后采集器优先官方Data API，失败才使用Atom/公开主页；B站支持对应 UID 的官方空间 URL 或 RSS。`summaryIsBody: true` 只用于操作者已核对上游将正文放入摘要字段的情形；工作台常规设置保持 false。
 
 v0.18.0：保存 `enabled:false` 后，自动检查和手动强制检查都跳过该来源，并中止该来源的在途读取；其他来源继续。先持久化配置再取消请求，写入失败不改变原订阅。晚到的旧结果不会入账，即使随后快速重新开启。已经进入保存步骤的材料先完成，成功关闭不删除历史材料、原件或seen指纹。重新开启按当前日期策略和去重规则处理；启用catchupDays后可补当前有界窗口内的遗漏，不补全停订期间全部历史。来源页开关会先读当前revision，只改指定来源的enabled；过期弹窗仍拒绝覆盖新配置。
 

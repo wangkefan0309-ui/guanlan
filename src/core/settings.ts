@@ -4,9 +4,13 @@ import { readingRoot, webUrl } from './model';
 import { dailyOptionsSchema, defaultLearningGoals } from './daily-model';
 import { explorationProviders } from './exploration';
 import { dailyDiscoveryTopics, defaultDiscoveryTarget, discoveryTopicsSchema, legacyDiscoveryTopics, maxDiscoveryTarget, minDiscoveryTarget, type DiscoveryTopic } from './discovery-topics';
+import { defaultHistoryPreferences, defaultUpdatesPreferences, historyPreferencesSchema, maxHistoryItems, updatesPreferencesSchema } from './reading-preferences';
 
 const baseSettingsDefaults = { directory: '09_信息源', serviceUrl: 'http://127.0.0.1:27183', serviceToken: '', guideUrl: 'https://api.deepseek.com', guideModel: 'deepseek-flash', guideKey: '', dailyBudget: 50, dailyMaxItems: 3, learningGoals: defaultLearningGoals, dailyAiLimit: 1, autoDailyAi: false, autoSync: true, syncIntervalMinutes: 5, autoExplore: false, searchProvider: 'deepseek-web' as typeof explorationProviders[number], searchKey: '', searchQueries: 'AI应用 开源技术 商业案例\n认知与学习 年轻人 职业成长', explorationGoals: '找近期有具体例子、做法或证据的好文章、帖子、播客和视频。关注AI怎么用、怎么学习和思考、年轻人的成长经验、技术与商业案例。行业消息少量精选。', discoveryTopics: [...dailyDiscoveryTopics] as DiscoveryTopic[], explorationMaxItems: defaultDiscoveryTarget, xEnabled: true, xProvider: 'free' as 'free' | 'socialdata', socialDataKey: '' };
-export const settingsDefaults={...baseSettingsDefaults,historyMaxItems:2,initializedDirectories:[] as string[],initializedArchives:[] as string[],directoryApproved:false,archiveDirectory:'', recommendationMode:'mixed' as 'mixed'|'x', xProfile:defaultXProfile, xFill:true, interfaceLanguage:'system' as 'system'|'en'|'zh'};
+export const settingsDefaults={...baseSettingsDefaults,historyMaxItems:2,historyPreferences:defaultHistoryPreferences,updatesPreferences:defaultUpdatesPreferences,
+  projectAuto:false,projectInterests:'',initializedDirectories:[] as string[],initializedArchives:[] as string[],directoryApproved:false,archiveDirectory:'',
+  wikiLocation:'',knownWikiLocations:[] as string[],relocatedArchives:{} as Record<string,string>,
+  recommendationMode:'mixed' as 'mixed'|'x', xProfile:defaultXProfile, xFill:true, interfaceLanguage:'system' as 'system'|'en'|'zh'};
 export type Settings = typeof settingsDefaults;
 export function apiBase(value: string): string {
   const url = new URL(webUrl.parse(value.trim()));
@@ -19,15 +23,21 @@ export function parseSettings(input: unknown): Settings {
   const exploration = z.object({ autoExplore: z.boolean().default(false), searchProvider: z.enum(explorationProviders).default(settingsDefaults.searchProvider), searchKey: z.string().max(8192).default(''), searchQueries: z.string().trim().min(2).max(500).default(settingsDefaults.searchQueries), explorationGoals: z.string().trim().min(1).max(2000).default(settingsDefaults.explorationGoals), discoveryTopics: discoveryTopicsSchema.default([...dailyDiscoveryTopics]), explorationMaxItems: z.number().int().min(minDiscoveryTarget).max(maxDiscoveryTarget).default(defaultDiscoveryTarget), xEnabled: z.boolean().default(true), xProvider: z.enum(['free', 'socialdata']).default('free'), socialDataKey: z.string().max(8192).default('') }).parse(input);
   const queries = exploration.searchQueries.split('\n').map(value => value.trim()).filter(Boolean);
   if (!exploration.discoveryTopics.some(topic => topic !== 'industry')) throw new Error('请至少保留一个行业动态以外的主题。');
-  const storage=z.object({initializedArchives:z.array(z.string().max(2048)).max(200).default([]),archiveDirectory:z.string().trim().max(1024).default(''),interfaceLanguage:z.enum(['system','zh','en']).default('system'),initializedDirectories:z.array(z.string()).max(100).default([]),directoryApproved:z.boolean().default(false)}).parse(input);
+  const location = z.string().trim().max(1024);
+  const storage=z.object({initializedArchives:z.array(z.string().max(2048)).max(200).default([]),archiveDirectory:location.default(''),interfaceLanguage:z.enum(['system','zh','en']).default('system'),initializedDirectories:z.array(z.string()).max(100).default([]),directoryApproved:z.boolean().default(false),
+    wikiLocation: location.default(''),knownWikiLocations:z.array(location.min(1)).max(100).default([]),
+    relocatedArchives:z.record(z.string().regex(/^Guanlan-[a-f0-9]{20}\/.+$/),z.string().transform(readingRoot)).default({}),
+  }).parse(input);
   const preferences=z.object({recommendationMode:z.enum(['mixed','x']).default('mixed'),xProfile:z.string().trim().max(1000).default(defaultXProfile),xFill:z.boolean().default(true)}).parse(input);parseXProfile(preferences.xProfile).forEach(profileQuery);
-  const history=z.object({historyMaxItems:z.number().int().min(1).max(5).default(2)}).parse(input);
+  const history=z.object({historyMaxItems:z.number().int().min(1).max(maxHistoryItems).default(2),historyPreferences:historyPreferencesSchema.default(defaultHistoryPreferences),
+    updatesPreferences:updatesPreferencesSchema.default(defaultUpdatesPreferences),projectAuto:z.boolean().default(false),projectInterests:z.string().trim().max(1400).default(''),
+  }).parse(input);
   storage.initializedDirectories=[...new Set(storage.initializedDirectories.map(readingRoot))];
   if (!queries.length || queries.length > 2 || queries.some(value => value.length < 2 || value.length > 240)) throw new Error('探索关键词需要1～2行，每行2～240字符');
   return { ...values, ...exploration,...storage,...history,...preferences, socialDataKey: exploration.socialDataKey.trim(), searchKey: exploration.searchKey.trim(), searchQueries: queries.join('\n'), directory:readingRoot(values.directory.trim()),serviceUrl:apiBase(values.serviceUrl),serviceToken:values.serviceToken.trim(),guideUrl:values.guideUrl.trim() ? apiBase(values.guideUrl) : '',guideKey:values.guideKey.trim() };
 }
 export function restoreSettings(input: unknown): { settings: Settings; repaired: boolean; migrated: boolean } {
-  const settings = { ...settingsDefaults, discoveryTopics: [...settingsDefaults.discoveryTopics] }; let repaired = false;
+  const settings = structuredClone(settingsDefaults); let repaired = false;
   if (!input || typeof input !== 'object'||Array.isArray(input)){if(input!=null){settings.autoSync=false;settings.autoExplore=false;settings.autoDailyAi=false;}return { settings, repaired: input != null, migrated: false };}
   for (const key of Object.keys(settings) as (keyof Settings)[]) {
     const value = (input as Record<string,unknown>)[key];
@@ -37,7 +47,7 @@ export function restoreSettings(input: unknown): { settings: Settings; repaired:
     try { Object.assign(settings, { [key]: parseSettings({ ...settings, [key]:value })[key] }); } catch { repaired = true; }
   }
   // A repaired connection/path must not cause writes to a fallback directory.
-  if(repaired){settings.autoSync=false;settings.autoExplore=false;settings.autoDailyAi=false;}
+  if(repaired){settings.autoSync=false;settings.autoExplore=false;settings.autoDailyAi=false;settings.projectAuto=false;}
   return { settings, repaired, migrated: ['modelUrl', 'model', 'modelKey'].some(key => Object.hasOwn(input, key)) };
 }
 export function dailyOptions(settings: Settings) { return dailyOptionsSchema.parse({ budgetMinutes: settings.dailyBudget, maxItems: settings.dailyMaxItems, goals: settings.learningGoals }); }

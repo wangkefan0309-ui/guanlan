@@ -7,12 +7,12 @@ import { checkReadingPath, readingRoot } from '../core/model';
 const marker = '.guanlan-archive.json';
 const missing = (error: unknown) => (error as NodeJS.ErrnoException).code === 'ENOENT';
 const keyOf = (name: string) => createHash('sha256').update(process.platform === 'win32' ? name.toLowerCase() : name).digest('hex');
-const contains = (parent: string, child: string) => { const relative = path.relative(parent, child); return !relative || (!relative.startsWith('..' + path.sep) && relative !== '..' && !path.isAbsolute(relative)); };
+export const contains = (parent: string, child: string) => { const relative = path.relative(parent, child); return !relative || (!relative.startsWith('..' + path.sep) && relative !== '..' && !path.isAbsolute(relative)); };
 
-async function inspect(target: string) {
+export async function inspect(target: string) {
   try { return await fs.lstat(target); } catch (error) { if (missing(error)) return null; throw error; }
 }
-async function safeChain(target: string) {
+export async function safeChain(target: string) {
   const base = path.parse(target).root;
   let current = base;
   for (const part of path.relative(base, target).split(path.sep).filter(Boolean)) {
@@ -25,8 +25,16 @@ async function safeChain(target: string) {
 }
 export function suggestedArchive(vault: string) { return path.join(path.dirname(vault), path.basename(vault)+' - Guanlan Corpus'); }
 
+export async function writeAtomicFile(target:string, bytes:Uint8Array, exclusive:boolean) {
+  const temp = target + '.' + randomUUID() + '.tmp';
+  await fs.writeFile(temp, bytes, { flag:'wx', mode:0o600 });
+  try { if (exclusive) await fs.link(temp,target); else await fs.rename(temp,target); }
+  finally { await fs.unlink(temp).catch(error => { if (!missing(error)) throw error; }); }
+}
+
 /** A dedicated sibling archive. The owning vault and logical library stay fixed for this instance. */
 export class DiskArchive implements FileStore {
+  readonly identity: string;
   readonly root: string;
   readonly directory: string;
   private readonly owner: string;
@@ -34,7 +42,7 @@ export class DiskArchive implements FileStore {
   private readonly libraryName:string;
   private readonly libraryRecord:string;
   private readonly libraryMarker:string;
-  constructor(vault: string, directory: string, logicalDirectory: string, private readonly guard = () => {}) {
+  constructor(vault: string, directory: string, logicalDirectory: string, private readonly guard = () => {}, relocatedRoot?: string) {
     if (!path.isAbsolute(directory) || !path.isAbsolute(vault)) throw new Error('Choose an absolute local archive folder.');
     this.directory = path.resolve(directory);
     const home = path.resolve(vault);
@@ -43,7 +51,8 @@ export class DiskArchive implements FileStore {
     if (path.basename(this.directory).startsWith('.') || this.directory.split(path.sep).some(part => /Rocker|摇杆/i.test(part))) throw new Error('Choose a dedicated corpus folder.');
     this.owner = keyOf(home);
     const name = readingRoot(logicalDirectory);
-    this.root = 'Guanlan-' + keyOf(this.directory).slice(0,20) + '/' + name;
+    this.identity = 'Guanlan-' + keyOf(this.directory).slice(0,20) + '/' + name;
+    this.root = relocatedRoot ? readingRoot(relocatedRoot) : this.identity;
     this.physicalLibrary = path.join(this.directory, ...name.split('/'));
     this.libraryName=name;
     this.libraryRecord=path.join(this.directory,'.library-'+keyOf(name)+'.json');
@@ -65,7 +74,7 @@ export class DiskArchive implements FileStore {
       // An explicitly chosen empty directory can become an archive; never adopt unrelated files.
       await fs.mkdir(this.directory, { recursive:true });
       if ((await fs.readdir(this.directory)).length) throw new Error('Choose an empty folder or an existing Guanlan archive for this vault.');
-      await this.commit(this.markerPath, Buffer.from(JSON.stringify({ schema:1, vault:this.owner, location:keyOf(this.directory) })), true);
+      await writeAtomicFile(this.markerPath, Buffer.from(JSON.stringify({ schema:1, vault:this.owner, location:keyOf(this.directory) })), true);
     }
     await this.checkOwner();
     await safeChain(this.physicalLibrary);
@@ -79,15 +88,16 @@ export class DiskArchive implements FileStore {
       }
       await fs.mkdir(this.physicalLibrary,{recursive:true});
       if((await fs.readdir(this.physicalLibrary)).length)throw new Error('Choose an empty library folder.');
-      const identity=Buffer.from(JSON.stringify({name:this.libraryName,id:randomUUID()}));
-      await this.commit(this.libraryMarker,identity,true);await this.commit(this.libraryRecord,identity,true);
+      const identity=Buffer.from(JSON.stringify({name:this.libraryName,id:randomUUID(),root:this.root===this.identity?undefined:this.root}));
+      await writeAtomicFile(this.libraryMarker,identity,true);await writeAtomicFile(this.libraryRecord,identity,true);
     }
     await this.checkLibrary();
   }
   private async checkLibrary(){
     await Promise.all([safeChain(this.libraryRecord),safeChain(this.libraryMarker)]);
     const [expected,actual]=await Promise.all([fs.readFile(this.libraryRecord,'utf8'),fs.readFile(this.libraryMarker,'utf8')]);
-    if(expected!==actual)throw new Error('The original archive library has been moved or replaced.');
+    const record=JSON.parse(expected) as {name?:string;root?:string};
+    if(expected!==actual||record.name!==this.libraryName||(record.root??this.identity)!==this.root)throw new Error('The original archive library has been moved or replaced.');
     if(await inspect(this.libraryRecord+'.initialized') && !await inspect(path.join(this.physicalLibrary,'_工作台','state.json')))throw new Error('The archive index is missing. Restore the original library.');
   }
   location(logical: string) {
@@ -107,16 +117,10 @@ export class DiskArchive implements FileStore {
     try { return await fs.readFile(file); } catch (error) { if (missing(error)) return null; throw error; }
   }
   async read(logical: string) { const bytes = await this.readBinary(logical); return bytes === null ? null : Buffer.from(bytes).toString('utf8'); }
-  private async commit(target:string, bytes:Uint8Array, exclusive:boolean) {
-    const temp = target + '.' + randomUUID() + '.tmp';
-    await fs.writeFile(temp, bytes, { flag:'wx', mode:0o600 });
-    try { if (exclusive) await fs.link(temp,target); else await fs.rename(temp,target); }
-    finally { await fs.unlink(temp).catch(error => { if (!missing(error)) throw error; }); }
-  }
   private async save(logical:string, bytes:Uint8Array, expected?:string|null) {
     this.guard(); const target = await this.target(logical);
     await fs.mkdir(path.dirname(target),{recursive:true}); await safeChain(target); this.guard();
-    if (expected === null) { await this.commit(target,bytes,true);await this.markIndex(logical); return; }
+    if (expected === null) { await writeAtomicFile(target,bytes,true);await this.markIndex(logical); return; }
     const lock = target + '.guanlan-lock';
     const handle = await fs.open(lock,'wx',0o600);
     try {
@@ -129,21 +133,21 @@ export class DiskArchive implements FileStore {
         await fs.rename(target,displaced);
         try{
           if(await fs.readFile(displaced,'utf8')!==expected)throw new Error('File changed. Your existing copy was preserved: '+logical);
-          await this.commit(target,bytes,true);
+          await writeAtomicFile(target,bytes,true);
         }catch(error){
           try{await fs.link(displaced,target);await fs.unlink(displaced);}
           catch{throw new Error('Concurrent edit preserved. Compare the current file with '+displaced);}
           throw error;
         }
         await fs.unlink(displaced);
-      }else await this.commit(target,bytes,false);
+      }else await writeAtomicFile(target,bytes,false);
       await this.markIndex(logical);
     } finally { await handle.close(); await fs.unlink(lock); }
   }
   private async markIndex(logical:string){
     if(logical!==this.root+'/_工作台/state.json')return;
     const marker=this.libraryRecord+'.initialized';
-    if(!await inspect(marker))try{await this.commit(marker,Buffer.from('1'),true);}catch(error){if((error as NodeJS.ErrnoException).code!=='EEXIST')throw error;}
+    if(!await inspect(marker))try{await writeAtomicFile(marker,Buffer.from('1'),true);}catch(error){if((error as NodeJS.ErrnoException).code!=='EEXIST')throw error;}
   }
   async write(logical:string, text:string, expected?:string|null) { await this.save(logical,Buffer.from(text),expected); }
   async writeBinary(logical:string, data:Uint8Array) { await this.save(logical,data,null); }

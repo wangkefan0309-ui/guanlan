@@ -78,11 +78,13 @@ export function projectMessages(candidates: Candidate[], language: 'en' | 'zh', 
 
 export class ProjectReportLibrary {
   private queue: Promise<unknown> = Promise.resolve();
+  private operations = 0;
   private pending?: { run: ProjectReportRun; started: string };
   private lastUnavailable = -1;
   private readonly root: string;
   constructor(private files: FileStore, root: string, private now = () => new Date()) { this.root = readingRoot(root); }
   get pendingSave() { return !!this.pending; }
+  get busy() { return this.operations>0; }
   private path(date: string) { return `${this.root}/_工作台/项目拆解/${z.string().regex(dayPattern).parse(date)}.json`; }
 
   async read(date: string) {
@@ -107,6 +109,7 @@ export class ProjectReportLibrary {
 
   generate(options: { model: string; language: 'en' | 'zh'; interests: string; automatic: boolean },
     search: (exclude: string[]) => Promise<unknown>, answer: (messages: ChatMessage[]) => Promise<ReviewResponse>) {
+    this.operations++;
     const task = this.queue.then(async () => {
       if (this.pending) return this.finish();
       const now = this.now(), date = beijingDate(now), path = this.path(date), saved = await this.files.read(path);
@@ -145,7 +148,7 @@ export class ProjectReportLibrary {
       }
       this.pending = { run, started };
       return this.finish();
-    });
+    }).finally(()=>{this.operations--;});
     this.queue = task.catch(() => {});
     return task;
   }

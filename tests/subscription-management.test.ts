@@ -24,6 +24,26 @@ async function configure(collector: SubscriptionCollector, sources: ReturnType<t
 const now = () => new Date('2026-10-18T04:00:00Z');
 
 describe('手动订阅与停止抓取', () => {
+  it('单信源的候选上限和关键词持久生效，放宽筛选后只补收曾略过的正文', async () => {
+    const files=new Files(), saved:Material[]=[], source=config();
+    const items=[['seed','复习练习'],['ad','复习课程广告'],['next','复习范例']];
+    const data=feed(source.feedUrl), spec=items.map(([id,title])=>`<item><title>${title}</title><link>https://example.org/${id}</link><pubDate>Sun, 18 Oct 2026 00:00:00 GMT</pubDate><content:encoded><![CDATA[${body}]]></content:encoded></item>`).join('');
+    data.body=data.body.replace(/<item>.*?<\/item>/,spec);
+    const dependencies={files,now,readFeed:async()=>data,save:async (item:Material)=>{saved.push(item);return true;}};
+    const collector=new SubscriptionCollector(dependencies);
+    const screened={...source,checkLimit:1,priority:1,articleFilter:{include:'复习',exclude:'广告'}};
+    await configure(collector,[screened]);
+    await collector.poll(true);
+    expect((await collector.list()).sources[0]).toMatchObject({pending:2});
+    await collector.poll(true);await collector.poll(true);
+    expect(saved.map(item=>item.title).sort()).toEqual(['复习练习','复习范例']);
+    const resumed=new SubscriptionCollector(dependencies);
+    await configure(resumed,[{...screened,articleFilter:{include:'复习',exclude:''}}]);
+    await resumed.poll(true);
+    expect(saved.map(item=>item.title)).toHaveLength(3);
+    expect(saved[2]?.title).toBe('复习课程广告');
+    expect((await configure(resumed,[])).sources).toEqual([]);
+  });
   it('普通 RSS 正文字段保留原件；关闭后强制检查也不读取，重启仍关闭，重开不重复收录', async () => {
     const files = new Files(), saved: Material[] = []; let calls = 0;
     const dependencies = { files, now, save: async (material: Material) => { saved.push(material); return true; }, readFeed: async (url: string) => { calls++; return feed(url); } };

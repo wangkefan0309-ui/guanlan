@@ -1,9 +1,12 @@
 import { configureLanguage, readerLanguage, uiText } from '../ui/i18n';
+import path from 'node:path';
 import { parseXProfile, profileQuery } from '../core/x-profile';
 import { asList, asText, field } from '../core/structured';
 import { ItemView, Modal, Notice, Plugin, PluginSettingTab, Setting, SuggestModal, TFile, TFolder, requestUrl, normalizePath, addIcon, getLanguage } from 'obsidian';
 import type { App, WorkspaceLeaf } from 'obsidian';
-import { DiskArchive, suggestedArchive } from './disk-archive';
+import { DiskArchive, contains, suggestedArchive } from './disk-archive';
+import { WikiFolder, wikiTarget } from './wiki-folder';
+import { copyVaultCorpus } from './corpus-copy';
 import { ReadingLibrary } from '../core/library';
 import { canonicalIdentity, checkReadingPath, feedSchema, materialSchema, readingRoot, topicLabels, topics, webUrl } from '../core/model';
 import type { FileStore, ReadingItem, Topic } from '../core/model';
@@ -26,7 +29,10 @@ import { discoveryGoals, discoveryTopics, maxDiscoveryTarget, minDiscoveryTarget
 import { mergeDailySearch } from '../core/exploration-merge';
 import { socialDataStatusSchema } from '../core/socialdata-contract';
 import { freeXStatusSchema } from '../core/free-x-contract';
-import { KnowledgePipeline, knowledgePending, wikiPath, promotionPath, type KnowledgeMode } from '../core/knowledge';
+import { KnowledgePipeline, knowledgePending, wikiPath, promotionPath, type KnowledgeMode, type KnowledgeReceipt } from '../core/knowledge';
+import { portableWikiPaths } from '../core/portable-wiki';
+import { maxHistoryItems } from '../core/reading-preferences';
+import { sourcePriority } from '../core/updates';
 import { parseSubtitles, transcriptMaterial, videoIdentity } from '../core/transcript';
 import { ClaudianBridge } from './claudian';
 import {storageRoot,preflightStorage} from '../core/storage';
@@ -35,6 +41,7 @@ import { WORKBENCH_ICON_ID, WORKBENCH_ICON_SVG } from './workbench-icon';
 import { WORKBENCH_NAME } from '../ui/workbench-brand';
 
 const VIEW = 'source-workbench';
+type LibraryBinding = { key:string; files:FileStore; archive?:DiskArchive };
 class VaultStore implements FileStore {
   constructor(private app: App, private root: string, private writeGuard:()=>void=()=>{},private afterWrite:()=>Promise<void>=async()=>{}) {}
   private check(path: string) { storageRoot(this.root,this.app.vault.configDir);checkReadingPath(this.root,path);if(normalizePath(path)!==path)throw new Error(uiText("存储路径未规范化，请检查目录")); }
@@ -73,7 +80,8 @@ export default class SourceWorkbench extends Plugin implements WorkbenchHost {
   collectionStatusUrl?: string;
   private saving: Promise<unknown> = Promise.resolve();
   private libraries = new Map<string,ReadingLibrary>();
-  private knowledgeLibraries = new Map<string,KnowledgePipeline>();
+  private bindings = new WeakMap<ReadingLibrary,LibraryBinding>();
+  private knowledgeLibraries = new WeakMap<ReadingLibrary,KnowledgePipeline>();
   private claudianBridge?: ClaudianBridge;
   private knowledgeTimer?:number;
   private drainingKnowledge=false;
@@ -89,20 +97,40 @@ export default class SourceWorkbench extends Plugin implements WorkbenchHost {
   get libraryDisplayPath(){return this.settings.archiveDirectory?this.settings.archiveDirectory.split(/[\\/]/).filter(Boolean).at(-1)+' / '+this.settings.directory:this.settings.directory;}
   archiveSuggestion() { return suggestedArchive(this.physicalVault()); }
   private archiveFor(settings:Settings): DiskArchive {
-    const archive:DiskArchive = new DiskArchive(this.physicalVault(),settings.archiveDirectory,settings.directory,()=>this.assertWritable(archive.root));
-    return this.archives.get(archive.root) ?? archive;
+    const identity = new DiskArchive(this.physicalVault(),settings.archiveDirectory,settings.directory);
+    const alias = settings.relocatedArchives[identity.identity];
+    const known = this.archives.get(identity.identity);
+    if (known?.root === (alias ?? identity.root)) return known;
+    return new DiskArchive(this.physicalVault(),settings.archiveDirectory,settings.directory,()=>this.assertWritable(alias??identity.root,true),alias);
   }
   get readingDirectories(){return [...this.libraries.keys()].filter(root=>!this.archives.has(root));}
   private async recordStorage(root:string){if(this.settings.initializedDirectories.includes(root))return;const result=this.saving.then(async()=>{const snapshot={...this.settings,initializedDirectories:[...new Set([...this.settings.initializedDirectories,root])]};await this.saveData(snapshot);this.settings=snapshot;});this.saving=result.catch(()=>{});await result;}
-  private store(root:string){return this.archives.get(root) ?? new VaultStore(this.app,root,()=>this.assertWritable(root),()=>this.recordStorage(root));}
-  private assertWritable(root=this.library?.root){if(root&&this.pausedStorageRoots.has(root))throw new Error(this.pausedStorageRoots.get(root));if(this.configurationIssue)throw new Error(this.configurationIssue);}
-  private pauseStorage(path:string){for(const root of this.readingDirectories)if(path===root||root.startsWith(path+'/')){const issue=uiText("阅读目录已移动或删除，写入已暂停；请恢复原目录，或选择新的独立目录后保存");this.pausedStorageRoots.set(root,issue);if(root===this.library.root){this.configurationIssue=issue;this.settings={...this.settings,autoSync:false,autoExplore:false,autoDailyAi:false};this.configureAutoSync();new Notice(issue);}}}
-  private knowledgeFor(root:string) { let pipeline=this.knowledgeLibraries.get(root);if(!pipeline){const archive=this.archives.get(root);
-      pipeline=new KnowledgePipeline(this.store(root),root,undefined,{
+  private binding(library=this.library) { return this.bindings.get(library)!; }
+  private migrating?: ReadingLibrary;
+  private assertWritable(root=this.library?.root, external=!!this.bindings.get(this.library)?.archive){
+    if(!external&&this.migrating?.root===root)throw new Error(uiText('正在复制阅读库，完成后可继续写入。'));
+    if(!external&&root&&this.pausedStorageRoots.has(root))throw new Error(this.pausedStorageRoots.get(root));
+    if(this.configurationIssue)throw new Error(this.configurationIssue);
+  }
+  private pauseStorage(path:string){for(const root of this.readingDirectories)if(path===root||root.startsWith(path+'/')){const issue=uiText("阅读目录已移动或删除，写入已暂停；请恢复原目录，或选择新的独立目录后保存");this.pausedStorageRoots.set(root,issue);if(root===this.library.root&&!this.binding().archive){this.configurationIssue=issue;this.settings={...this.settings,autoSync:false,autoExplore:false,autoDailyAi:false};this.configureAutoSync();new Notice(issue);}}}
+  private knowledgeFor(library:ReadingLibrary) { let pipeline=this.knowledgeLibraries.get(library);if(!pipeline){const {archive,files}=this.binding(library);const root=library.root;
+      pipeline=new KnowledgePipeline(files,root,undefined,{
         archivePath:archive ? path=>archive.location(path) : undefined,
-        taskFiles:new VaultStore(this.app,root,()=>this.assertWritable(root)),
+        taskFiles:new VaultStore(this.app,root,()=>this.assertWritable(root,false)),
         language:readerLanguage,
-      });this.knowledgeLibraries.set(root,pipeline);}return pipeline; }
+        wikiFiles:location=>this.openWikiFolder(location),
+      });this.knowledgeLibraries.set(library,pipeline);}return pipeline; }
+  private corpusRoots(settings:Settings) {
+    const vault=this.physicalVault();
+    return [...new Set([settings.archiveDirectory||path.join(vault,settings.directory),
+      ...settings.initializedDirectories.map(root=>path.join(vault,root)), ...[...this.archives.values()].map(archive=>archive.directory)])];
+  }
+  private async openWikiFolder(location:string, settings=this.settings) {
+    if(![settings.wikiLocation,...settings.knownWikiLocations].includes(location))throw new Error(uiText('此知识库路径尚未在设置中授权。'));
+    const target=await wikiTarget(this.physicalVault(),this.app.vault.configDir,location,this.corpusRoots(settings));
+    if(target.location!==location)throw new Error(uiText('知识库路径已变更，请在设置中重新确认。'));
+    return new WikiFolder(target);
+  }
   private get claudian(){
     return this.claudianBridge??=new ClaudianBridge(this.app,{
       load:async():Promise<unknown>=>{
@@ -115,40 +143,68 @@ export default class SourceWorkbench extends Plugin implements WorkbenchHost {
   get claudianReason() { return this.claudian.available(); }
   get claudianStatus() { return this.claudian.status; }
   async verifyClaudian(){const message=await this.claudian.verify();this.refresh();return message;}
-  async handoffKnowledge(item:ReadingItem,library:ReadingLibrary,mode?:KnowledgeMode,queuedOnly=false) {
-    this.blockedKnowledge.delete(`${library.root}:${itemKey(item)}`);
+  async handoffKnowledge(item:ReadingItem,library:ReadingLibrary,mode?:KnowledgeMode,queuedOnly=false,wikiSettings=structuredClone(this.settings)) {
+    this.blockedKnowledge.delete(`${this.binding(library).key}:${itemKey(item)}`);
     const bridge=this.claudian;
     const saved=(await library.list()).find(value=>value.id===item.id&&value.version===item.version);if(!saved)throw new Error(uiText("材料已不存在"));
-    const pipeline=this.knowledgeFor(library.root),receipt=await pipeline.receipt(saved);
+    const pipeline=this.knowledgeFor(library),receipt=await pipeline.receipt(saved);
+    const location=receipt ? receipt.wikiLocation : wikiSettings.wikiLocation;
+    const target=location ? (await this.openWikiFolder(location,wikiSettings)).target : undefined;
     if(mode==='direct-wiki'||receipt?.wikiRequestedAt&&!receipt.wikiSubmittedAt){
       const status=(await this.knowledgeStatuses([saved],library)).get(itemKey(saved));
       if(status?.label.startsWith('Wiki 已归纳')||status?.label==='fanOS 已晋升'){if(receipt&&knowledgePending(receipt))await pipeline.cancelQueued(saved);this.refresh();return uiText("此材料的 Wiki 已归纳，可在已保存的知识中打开");}
       if(status?.issue)throw new Error(status.issue);
     }
-    const message=await bridge.open(pipeline,saved,queuedOnly,mode);this.refresh();return message;
+    const message=await bridge.open(pipeline,saved,queuedOnly,mode,target);this.refresh();return message;
   }
-  async cancelKnowledge(item:ReadingItem,library:ReadingLibrary) { await this.knowledgeFor(library.root).cancelQueued(item);this.refresh();return uiText("待处理已取消；阅读材料、原件和接续笔记仍保留"); }
+  async cancelKnowledge(item:ReadingItem,library:ReadingLibrary) { await this.knowledgeFor(library).cancelQueued(item);this.refresh();return uiText("待处理已取消；阅读材料、原件和接续笔记仍保留"); }
   async recoverKnowledge(item:ReadingItem,library:ReadingLibrary){
     const saved=(await library.list()).find(value=>value.id===item.id&&value.version===item.version);if(!saved)throw new Error(uiText("材料已不存在"));
     const status=(await this.knowledgeStatuses([saved],library)).values().next().value;
-    if(!status?.runId||status.issue)throw new Error(uiText("当前 RAW 回执尚未核对，请先检查材料"));
-    const message=await this.claudian.recover(this.knowledgeFor(library.root),saved);this.refresh();return message;
+    const portable = status?.receipt?.wikiLocation && status.receipt.submittedAt;
+    if((!status?.runId && !portable)||status?.issue)throw new Error(uiText("当前接续回执尚未核对，请先检查材料"));
+    const message=await this.claudian.recover(this.knowledgeFor(library),saved);this.refresh();return message;
   }
   private async drainKnowledge() {
-    if(this.drainingKnowledge||this.claudianReason||this.configurationIssue)return;this.drainingKnowledge=true;
-    const library=this.library,pipeline=this.knowledgeFor(library.root);let key='';
-    try{for(const item of await library.list()){key=`${library.root}:${itemKey(item)}`;if(this.blockedKnowledge.has(key))continue;const receipt=await pipeline.receipt(item);if(receipt&&knowledgePending(receipt)){await this.handoffKnowledge(item,library,undefined,true);break;}}}
+    if(this.drainingKnowledge||this.migrating||this.claudianReason||this.configurationIssue)return;this.drainingKnowledge=true;
+    const library=this.library,pipeline=this.knowledgeFor(library);let key='';
+    try{for(const item of await library.list()){key=`${this.binding(library).key}:${itemKey(item)}`;if(this.blockedKnowledge.has(key))continue;const receipt=await pipeline.receipt(item);if(receipt&&knowledgePending(receipt)){await this.handoffKnowledge(item,library,undefined,true);break;}}}
     catch(error){if(key)this.blockedKnowledge.add(key);new Notice(uiText("知识接续排队未提交：{0}；请在工作台检查材料", error instanceof Error?error.message:uiText("读取失败")));}
     finally{this.drainingKnowledge=false;}
   }
   async knowledgeStatuses(items:ReadingItem[],library:ReadingLibrary) {
     const wiki={read:async(path:string)=>{if(!wikiPath(path))throw new Error(uiText("知识路径越界"));const file=this.app.vault.getAbstractFileByPath(path);if(!file)return null;if(!(file instanceof TFile))throw new Error(uiText("知识产物不是文件"));return this.app.vault.read(file);},
       readBinary:async(path:string)=>{if(!wikiPath(path)&&!promotionPath(path))throw new Error(uiText("知识路径越界"));const file=this.app.vault.getAbstractFileByPath(path);if(!file)return null;if(!(file instanceof TFile))throw new Error(uiText("知识产物不是文件"));return new Uint8Array(await this.app.vault.readBinary(file));}};
-    const result=new Map<string,import('../core/knowledge').KnowledgeStatus>();const pipeline=this.knowledgeFor(library.root);
+    const result=new Map<string,import('../core/knowledge').KnowledgeStatus>();const pipeline=this.knowledgeFor(library);
     for(const item of items){try{const status=await pipeline.status(item,wiki);if(status.receipt)result.set(itemKey(item),status);}catch(error){result.set(itemKey(item),{label:uiText("接续记录需检查"),receipt:null,outputs:[],issue:error instanceof Error?error.message:uiText("无法读取")});}}
     return result;
   }
-  async openKnowledgeFile(path:string) { if(!wikiPath(path)&&!promotionPath(path))throw new Error(uiText("知识路径越界"));const file=this.app.vault.getAbstractFileByPath(path);if(!(file instanceof TFile))throw new Error(uiText("知识文件不存在"));if(path.endsWith('-agent.json')){const modal=new Modal(this.app);modal.titleEl.setText(uiText('Agent 来源档案'));modal.contentEl.createEl('pre',{cls:'sw-archive-preview',text:JSON.stringify(JSON.parse(await this.app.vault.read(file)),null,2)});modal.open();return;}await this.app.workspace.getLeaf('tab').openFile(file); }
+  async openKnowledgeFile(file:string, receipt?:KnowledgeReceipt) {
+    if(receipt?.wikiLocation){
+      const {reader,agent}=portableWikiPaths(receipt);
+      if(file!==reader&&file!==agent)throw new Error(uiText('知识路径越界'));
+      const folder=await this.openWikiFolder(receipt.wikiLocation);
+      const bytes=await folder.readBinary(file);
+      if(!bytes)throw new Error(uiText('知识文件不存在'));
+      if(!path.isAbsolute(receipt.wikiLocation)&&file===reader){
+        const note=this.app.vault.getAbstractFileByPath(receipt.wikiLocation+'/'+file);
+        if(note instanceof TFile){await this.app.workspace.getLeaf('tab').openFile(note);return;}
+      }
+      this.previewWiki(file,new TextDecoder().decode(bytes));
+      return;
+    }
+    if(!wikiPath(file)&&!promotionPath(file))throw new Error(uiText("知识路径越界"));
+    const note=this.app.vault.getAbstractFileByPath(file);
+    if(!(note instanceof TFile))throw new Error(uiText("知识文件不存在"));
+    if(file.endsWith('-agent.json')){this.previewWiki(file,await this.app.vault.read(note));return;}
+    await this.app.workspace.getLeaf('tab').openFile(note);
+  }
+  private previewWiki(file:string,text:string) {
+    const modal=new Modal(this.app), isAgent=file.endsWith('-agent.json');
+    modal.titleEl.setText(isAgent?uiText('Agent 来源档案'):uiText('读者稿'));
+    modal.contentEl.createEl('pre',{cls:'sw-archive-preview',text:isAgent?JSON.stringify(JSON.parse(text),null,2):text});
+    modal.open();
+  }
   async collectTranscript(url:string,topic:Topic='ai-learning',library=this.library) {
     const settings=structuredClone(this.settings);const video=videoIdentity(url);
     const response=await this.service('/v1/transcript',{url:video.url,topic},settings) as {material:unknown};const saved=await library.import(response.material);
@@ -157,7 +213,7 @@ export default class SourceWorkbench extends Plugin implements WorkbenchHost {
   async handoffVideo(item:ReadingItem,library:ReadingLibrary,mode?:KnowledgeMode) {
     const settings=structuredClone(this.settings);if(this.claudianReason)throw new Error(this.claudianReason);if(!item.url)throw new Error(uiText("视频原链接缺失"));
     const video=videoIdentity(item.url),response=await this.service('/v1/transcript',{url:video.url,topic:item.topic},settings) as {material:unknown};
-    const saved=await library.import(response.material);return this.handoffKnowledge(saved,library,mode);
+    const saved=await library.import(response.material);return this.handoffKnowledge(saved,library,mode,false,settings);
   }
   async attachPdfText(item:ReadingItem,library:ReadingLibrary) {
     const file=await pickFile('.md');if(!file)return uiText("已取消");if(!/\.md$/i.test(file.name))throw new Error(uiText("请选择 MinerU 等工具生成的 Markdown 转换稿"));
@@ -170,7 +226,7 @@ export default class SourceWorkbench extends Plugin implements WorkbenchHost {
   private autoSyncScheduler?: AutoSync;
   private autoSyncTimer?: number;
   syncSummary = '';
-  private reviewSessions = new Map<string, DailyReviewSession>();
+  private reviewSessions = new WeakMap<ReadingLibrary, DailyReviewSession>();
   private explorations = new Map<string, ExplorationLibrary>();
   private notifiedExplorationDays = new Set<string>();
   private explorationTimer?: number;
@@ -178,11 +234,11 @@ export default class SourceWorkbench extends Plugin implements WorkbenchHost {
   xSummary = 'X热门搜索尚未配置';
   get explorationLimit() { return this.settings.explorationMaxItems; }
   get explorationTopics() { return this.settings.discoveryTopics; }
-  private explorationFor(root = this.library.root, legacyX = false) {
-    const journalRoot = legacyX ? root + '/X Picks' : root;
-    let library = this.explorations.get(journalRoot);
-    if (!library) { library = new ExplorationLibrary(this.store(root),journalRoot); this.explorations.set(journalRoot,library); }
-    return library;
+  private explorationFor(reading = this.library, legacyX = false) {
+    const binding=this.binding(reading), key=JSON.stringify([binding.key,legacyX]);
+    let journal=this.explorations.get(key);
+    if(!journal){journal=new ExplorationLibrary(binding.files,legacyX?reading.root+'/X Picks':reading.root);this.explorations.set(key,journal);}
+    return journal;
   }
   get explorationActionLabel() { return this.explorationFor().pendingSave ? uiText("重试保存探索结果") : uiText("发现新内容"); }
   get explorationPendingSave() { return this.explorationFor().pendingSave; }
@@ -193,8 +249,8 @@ export default class SourceWorkbench extends Plugin implements WorkbenchHost {
   }
   async readExploration(library: ReadingLibrary) { return (await this.readExplorationArchive(library)).recommendations; }
   async readExplorationArchive(library:ReadingLibrary){
-    const archive = await this.explorationFor(library.root).archive(readerLanguage());
-    const legacy = await this.explorationFor(library.root, true).archive(readerLanguage());
+    const archive = await this.explorationFor(library).archive(readerLanguage());
+    const legacy = await this.explorationFor(library, true).archive(readerLanguage());
     const legacyDates = new Set<string>();
     for (const oldDay of legacy.days) {
       const day = archive.days.find(item => item.date === oldDay.date);
@@ -210,8 +266,8 @@ export default class SourceWorkbench extends Plugin implements WorkbenchHost {
   }
   async recoverExploration() {
     this.assertWritable();
-    const reading = this.library, primary = this.explorationFor(reading.root);
-    const exploration = (await primary.runs()).some(run => run.date === beijingDate()) ? primary : this.explorationFor(reading.root, true);
+    const reading = this.library, primary = this.explorationFor(reading);
+    const exploration = (await primary.runs()).some(run => run.date === beijingDate()) ? primary : this.explorationFor(reading, true);
     const items = [...(await reading.list()).filter(item => item.progress === 'done'), ...(await reading.listTrash()).map(entry => entry.item)];
     const run = await exploration.recoverFirstEvaluation([...items.flatMap(item => item.url ? [item.url] : []), ...await reading.historyUrls()]);
     const message = explorationRunSummary(run,readerLanguage());
@@ -220,7 +276,7 @@ export default class SourceWorkbench extends Plugin implements WorkbenchHost {
   }
   async exploreNow(automatic = false): Promise<string> {
     this.assertWritable();
-    const settings = structuredClone(this.settings); const reading = this.library; const exploration = this.explorationFor(reading.root);
+    const settings = structuredClone(this.settings); const reading = this.library; const exploration = this.explorationFor(reading);
     const historyOptions = structuredClone(this.historyOptions), language = readerLanguage();
     if (automatic && !settings.autoExplore) return '';
     const original = (await exploration.runs()).find(run => run.date === beijingDate());
@@ -251,7 +307,7 @@ export default class SourceWorkbench extends Plugin implements WorkbenchHost {
     const day = (await exploration.archive(language)).days.find(item => item.date === run.date);
     const message = day?.summary ?? explorationRunSummary(run, language);
     if (reading === this.library) { this.explorationSummary = message; this.refresh(); }
-    const notificationKey = `${reading.root}:${run.date}`;
+    const notificationKey = `${this.binding(reading).key}:${run.date}`;
     if (automatic && reading === this.library && day?.target && day.savedCount === day.target && !this.notifiedExplorationDays.has(notificationKey)) {
       this.notifiedExplorationDays.add(notificationKey); new Notice(uiText("今日已准备 {0} 条推荐，可在{1}的“远眺”查看", day.savedCount, uiText(WORKBENCH_NAME)));
     }
@@ -309,44 +365,47 @@ export default class SourceWorkbench extends Plugin implements WorkbenchHost {
   }
   private automaticDiscovery = new Set<string>();
   private autoExplore() {
-    const reading = this.library;
-    if (this.unloaded || !this.settings.autoExplore || this.configurationIssue || this.automaticDiscovery.has(reading.root)) return;
-    this.automaticDiscovery.add(reading.root);
-    void this.exploreNow(true).catch(error => {
+    if (this.unloaded || !this.library || this.migrating || (!this.settings.autoExplore&&!this.settings.projectAuto) || this.configurationIssue) return;
+    const reading = this.library, key=this.binding(reading).key;
+    if (this.automaticDiscovery.has(key)) return;
+    this.automaticDiscovery.add(key);
+    const discovery=this.settings.autoExplore?this.exploreNow(true):Promise.resolve('');
+    void discovery.catch(error => {
       if (reading === this.library) { this.explorationSummary = uiText("探索结果未保存 · {0}", friendlyError(error)); this.refresh(); }
     }).then(async () => {
-      if (this.unloaded || reading !== this.library || !this.settings.autoExplore || !this.projectConfigured) return;
+      if (this.unloaded || reading !== this.library || !this.settings.projectAuto || !this.projectConfigured) return;
       try { await this.generateProject(true); }
       catch (error) {
-        this.projectIssues.set(reading.root, friendlyError(error));
+        this.projectIssues.set(reading, friendlyError(error));
         if (reading === this.library) this.refresh();
       }
-    }).finally(() => this.automaticDiscovery.delete(reading.root));
+    }).finally(() => this.automaticDiscovery.delete(key));
   }
 
-  private projects = new Map<string, ProjectReportLibrary>();
-  private projectIssues = new Map<string, string>();
-  private projectFor(root = this.library.root) {
-    let reports = this.projects.get(root);
-    if (!reports) { reports = new ProjectReportLibrary(this.store(root), root); this.projects.set(root, reports); }
+  private projects = new WeakMap<ReadingLibrary, ProjectReportLibrary>();
+  private projectIssues = new WeakMap<ReadingLibrary, string>();
+  private projectFor(reading = this.library) {
+    let reports = this.projects.get(reading);
+    if (!reports) { reports = new ProjectReportLibrary(this.binding(reading).files, reading.root); this.projects.set(reading, reports); }
     return reports;
   }
   get projectConfigured() { return !!this.settings.serviceToken && this.guideConfigured; }
-  get projectIssue() { return this.projectIssues.get(this.library.root); }
+  get projectIssue() { return this.projectIssues.get(this.library); }
   get projectPendingSave() { return this.projectFor().pendingSave; }
-  readProjectReport(library: ReadingLibrary, date: string) { return this.projectFor(library.root).read(date); }
+  readProjectReport(library: ReadingLibrary, date: string) { return this.projectFor(library).read(date); }
   async generateProject(automatic = false) {
-    const reading = this.library, reports = this.projectFor(reading.root), settings = structuredClone(this.settings), language = readerLanguage();
+    const reading = this.library, reports = this.projectFor(reading), settings = structuredClone(this.settings), language = readerLanguage();
     this.assertWritable(reading.root);
     if (!reports.pendingSave && !this.projectConfigured && !(await reports.read(beijingDate()))) throw new Error(uiText('生成项目报告需连接材料服务和模型。'));
-    const result = await reports.generate({ model: settings.guideModel, language, interests: (settings.explorationGoals + '\n' + settings.learningGoals).slice(0, 2500), automatic }, async exclude => {
+    const interests = settings.projectInterests || (settings.explorationGoals + '\n' + settings.learningGoals).slice(0,2500);
+    const result = await reports.generate({ model: settings.guideModel, language, interests, automatic }, async exclude => {
       const day = beijingDate();
-      const runs = await this.explorationFor(reading.root).runs().catch(() => []);
+      const runs = await this.explorationFor(reading).runs().catch(() => []);
       const x = projectLeads(runs.filter(run => run.date === day).flatMap(run => run.search?.candidates ?? []));
       return withTimeout(this.service('/v1/projects/discover', { exclude, x }, settings), 25_000, uiText('项目来源暂时无法读取。'));
     }, messages => this.answerReview(messages, settings, 3200, language));
     if (!result) return '';
-    this.projectIssues.delete(reading.root);
+    this.projectIssues.delete(reading);
     if (reading === this.library) this.refresh();
     return result.status === 'completed' ? uiText('项目报告已保存。') : result.error || uiText('项目报告请求结果尚未确认。');
   }
@@ -374,25 +433,27 @@ export default class SourceWorkbench extends Plugin implements WorkbenchHost {
   }
   async handoffExploration(item:ExplorationRecommendation,mode?:KnowledgeMode) {
     const library=this.library,settings=structuredClone(this.settings);if(this.claudianReason)throw new Error(this.claudianReason);
-    const saved=await this.collectRecommendation(item,library,settings);return this.handoffKnowledge(saved,library,mode);
+    const saved=await this.collectRecommendation(item,library,settings);return this.handoffKnowledge(saved,library,mode,false,settings);
   }
   async dismissExploration(id: string) {
-    const root = this.library.root, primary = this.explorationFor(root);
-    const legacy = this.explorationFor(root, true);
+    const reading=this.library, primary=this.explorationFor(reading), legacy=this.explorationFor(reading,true);
     if ((await legacy.recommendations()).some(item => item.candidate.id === id)) await legacy.dismiss(id);
     await primary.dismiss(id);
     this.refresh();
   }
   get guideConfigured() { return !!(this.settings.guideUrl && this.settings.guideModel && this.settings.guideKey); }
-  get reviewActionLabel() { const session = this.reviewSessions.get(this.library.root); return session?.pendingSave ? uiText("重试保存 AI 导读") : session?.pendingRejected ? uiText("重试保存模型回执") : uiText("生成 AI 精选"); }
+  get reviewActionLabel() { const session = this.reviewSessions.get(this.library); return session?.pendingSave ? uiText("重试保存 AI 导读") : session?.pendingRejected ? uiText("重试保存模型回执") : uiText("生成 AI 精选"); }
   async onload() {
     const savedSettings = await this.loadData(); const restored = restoreSettings(savedSettings); this.settings = restored.settings;configureLanguage(this.settings.interfaceLanguage,getLanguage());
     if(savedSettings==null&&readerLanguage()==='en'){this.settings.learningGoals='Understand the central claim, concrete examples and practical implications.';this.settings.searchQueries='AI technology and research\nLearning, cognition and society';this.settings.explorationGoals='Find original articles, thoughtful posts, videos and podcasts in my selected interests.';}
-    if(savedSettings==null){this.sources=[];this.settings.archiveDirectory=this.archiveSuggestion();this.settings.directory='Library';}
+    if(savedSettings==null){
+      this.sources=[];this.settings.archiveDirectory=this.archiveSuggestion();this.settings.directory='Library';this.settings.wikiLocation='Guanlan Wiki';
+      if(readerLanguage()==='zh')this.settings.learningGoals='读懂文章的主张、例子与可以用到当前学习和项目的方法。';
+    }
     await this.claudian.loadVerification();
     let startupCachePending=false;
     if(restored.repaired)this.configurationIssue=uiText("旧配置无效，自动任务和文件写入已暂停；请检查目录与连接后保存");
-    try{if(this.settings.archiveDirectory){const archive=this.archiveFor(this.settings);await archive.connect(savedSettings==null);this.archives.set(archive.root,archive);if(savedSettings==null){this.settings.initializedArchives=[archive.root];await this.saveData(this.settings);}}
+    try{if(this.settings.archiveDirectory){const archive=this.archiveFor(this.settings);await archive.connect(savedSettings==null);this.archives.set(archive.identity,archive);if(savedSettings==null){this.settings.initializedArchives=[archive.identity];await this.saveData(this.settings);}}
       else await this.validateStorage(this.settings.directory);if(!this.settings.archiveDirectory&&!this.settings.directoryApproved&&this.settings.serviceToken&&!this.app.vault.getAbstractFileByPath(this.settings.directory))throw new Error(uiText("旧配置的阅读目录不存在；请确认位置后保存，不会自动在旧位置创建目录"));}catch(error){this.configurationIssue=error instanceof Error?error.message:uiText("存储位置需检查");try{startupCachePending=!this.settings.archiveDirectory&&!restored.repaired&&!this.app.vault.getAbstractFileByPath(this.settings.directory)&&(await this.app.vault.adapter.stat(this.settings.directory))?.type==='folder';}catch{}}
     if(this.configurationIssue){this.settings={...this.settings,autoSync:false,autoExplore:false,autoDailyAi:false};if(!startupCachePending&&!this.configurationIssue.includes('大小写或缓存不一致'))new Notice(this.configurationIssue);}
     addIcon(WORKBENCH_ICON_ID, WORKBENCH_ICON_SVG);
@@ -410,7 +471,7 @@ export default class SourceWorkbench extends Plugin implements WorkbenchHost {
     this.addSettingTab(new WorkbenchSettings(this.app, this));
     this.autoSyncScheduler = new AutoSync(() => {
       const settings = { ...this.settings }; const library = this.library;
-      if (!settings.autoSync || !settings.serviceToken) return null;
+      if (!settings.autoSync || !settings.serviceToken || this.migrating) return null;
       return { key: this.syncKey(library, settings), run: () => this.syncFor(library, settings, true) };
     }, outcome => {
       if (outcome.key !== this.syncKey(this.library, this.settings)) return;
@@ -438,7 +499,7 @@ export default class SourceWorkbench extends Plugin implements WorkbenchHost {
     void this.refreshSubscriptions();
   }
   onunload() {this.unloaded=true; this.autoSyncScheduler?.stop(); if (this.autoSyncTimer !== undefined) window.clearInterval(this.autoSyncTimer); if (this.explorationTimer !== undefined) window.clearInterval(this.explorationTimer);if(this.knowledgeTimer!==undefined)window.clearInterval(this.knowledgeTimer); }
-  private syncKey(library: ReadingLibrary, settings: Settings) { return JSON.stringify([library.root, settings.serviceUrl, settings.serviceToken]); }
+  private syncKey(library: ReadingLibrary, settings: Settings) { return JSON.stringify([this.binding(library).key, settings.serviceUrl, settings.serviceToken]); }
   private configureAutoSync() {
     if (this.autoSyncTimer !== undefined) window.clearInterval(this.autoSyncTimer);
     this.autoSyncTimer = undefined;
@@ -446,10 +507,18 @@ export default class SourceWorkbench extends Plugin implements WorkbenchHost {
   }
   createLibrary() { let archive:DiskArchive|undefined;
     try{archive=this.settings.archiveDirectory?this.archiveFor(this.settings):undefined;}
-    catch(error){this.configurationIssue=friendlyError(error);const fail=async()=>{throw new Error(this.configurationIssue);};this.library=new ReadingLibrary({read:fail,write:fail,readBinary:fail,writeBinary:fail},'Guanlan-Recovery');return;}
+    catch(error){this.configurationIssue=friendlyError(error);const fail=async()=>{throw new Error(this.configurationIssue);};const files={read:fail,write:fail,readBinary:fail,writeBinary:fail};
+      this.library=new ReadingLibrary(files,'Guanlan-Recovery');this.bindings.set(this.library,{key:this.library.root,files});return;}
 
-    if(archive)this.archives.set(archive.root,archive);
-    const root=archive?.root ?? readingRoot(this.settings.directory); let library=this.libraries.get(root); if(!library) { library=new ReadingLibrary(this.store(root),root);this.libraries.set(root,library); } this.library=library; }
+    if(archive)this.archives.set(archive.identity,archive);
+    const root=archive?.root??readingRoot(this.settings.directory), key=archive?.identity??root;
+    let library=this.libraries.get(key);
+    if(!library){
+      const files=archive??new VaultStore(this.app,root,()=>this.assertWritable(root,false),()=>this.recordStorage(root));
+      library=new ReadingLibrary(files,root);this.libraries.set(key,library);this.bindings.set(library,{key,files,archive});
+    }
+    this.library=library;
+  }
   async validateStorage(value:string){
     const requested=readingRoot(value);if((this.pausedStorageRoots.has(requested)||this.settings.initializedDirectories.includes(requested))&&!(this.app.vault.getAbstractFileByPath(requested) instanceof TFolder))throw new Error(uiText("原阅读目录尚未恢复；不能用空目录替代已移动或删除的资料"));
     const raw=value.trim().replace(/\\/g,'/').replace(/\/+$/,'');const original=this.app.vault.getAbstractFileByPath(raw);if(raw!==requested&&original&&original.path!==requested)throw new Error(uiText("已有目录名称与规范路径不同，请先在 Obsidian 中规范目录名称，不会另建同名目录"));
@@ -460,15 +529,78 @@ export default class SourceWorkbench extends Plugin implements WorkbenchHost {
   async saveSettings() {
     const snapshot = structuredClone(this.settings); const result = this.saving.then(() => this.saveData(snapshot)); this.saving = result.catch(() => {}); await result;
   }
-  async applySettings(input: Settings) {
+  corpusLocation(value:string, inner:string) {
+    const location=value.trim(), home=this.physicalVault();
+    if(!path.isAbsolute(location))return {directory:readingRoot(location),archiveDirectory:''};
+    const resolved=path.resolve(location);
+    if(contains(home,resolved))return {directory:readingRoot(path.relative(home,resolved)),archiveDirectory:''};
+    if(this.settings.archiveDirectory&&path.relative(this.settings.archiveDirectory,resolved)==='')return {directory:this.settings.directory,archiveDirectory:resolved};
+    const known=this.settings.initializedArchives;
+    for(const id of known){
+      const name=id.slice(id.indexOf('/')+1), components=name.split('/');
+      let parent=resolved;
+      for(const _component of components)parent=path.dirname(parent);
+      if(path.relative(path.join(parent,...components),resolved)!=='')continue;
+      if(parent===path.parse(parent).root||contains(parent,home)||contains(home,parent))continue;
+      if(new DiskArchive(home,parent,name).identity===id)return {directory:name,archiveDirectory:parent};
+    }
+    const id=new DiskArchive(home,resolved,inner).identity;
+    const libraries=known.filter(value=>value.startsWith(id.slice(0,id.indexOf('/')+1)));
+    if(libraries.length===1)return {directory:libraries[0]!.slice(libraries[0]!.indexOf('/')+1),archiveDirectory:resolved};
+    if(libraries.length>1)throw new Error(uiText('这个库外目录有多个语料库，请填写其中一个阅读子目录的绝对路径。'));
+    return {directory:readingRoot(inner),archiveDirectory:resolved};
+  }
+  get canCopyCorpus(){return !!this.library&&!this.binding().archive&&!this.configurationIssue;}
+  private corpusBusy(library:ReadingLibrary) {
+    const discovery=this.explorationFor(library), legacy=this.explorationFor(library,true), project=this.projectFor(library), review=this.reviewSessions.get(library);
+    const unsavedProgress=this.app.workspace.getLeavesOfType(VIEW).some(leaf=>leaf.view instanceof WorkbenchView&&leaf.view.workbench?.hasUnsavedProgress(library));
+    return library.busy||this.synchronizing||this.refreshingSubscriptions||this.drainingKnowledge||discovery.busy||discovery.pendingSave||legacy.busy||legacy.pendingSave||
+      project.busy||project.pendingSave||review?.busy||review?.pendingSave||review?.pendingRejected||unsavedProgress||this.claudian.hasRunningWork();
+  }
+  async migrateVaultCorpus(destination:string) {
+    const library=this.library, binding=this.binding(library), before=this.settings;
+    this.assertWritable();
+    if(binding.archive||this.migrating)throw new Error(uiText('复制入口用于当前 Vault 内的阅读库。'));
+    if(this.corpusBusy(library))throw new Error(uiText('请先保存阅读进度，等阅读库和 Claudian 当前操作完成后再复制。'));
+    const chosen=this.corpusLocation(destination,library.root);
+    if(!chosen.archiveDirectory)throw new Error(uiText('请输入 Vault 外的绝对路径。'));
+    chosen.directory=library.root;
+    const snapshot={...structuredClone(this.settings),...chosen};
+    const vault=this.physicalVault(), archive=new DiskArchive(vault,chosen.archiveDirectory,chosen.directory,undefined,library.root);
+    await this.validateWikiLocations(snapshot);
+    if(this.migrating||this.library!==library||this.settings!==before||this.corpusBusy(library))throw new Error(uiText('请先保存阅读进度，等阅读库和 Claudian 当前操作完成后再复制。'));
+    this.migrating=library;
+    try{
+      const copied=await copyVaultCorpus(vault,library.root,archive);
+      snapshot.relocatedArchives={...snapshot.relocatedArchives,[archive.identity]:library.root};
+      await this.applySettings(snapshot,library);
+      return copied;
+    }finally{this.migrating=undefined;this.refresh();this.autoExplore();void this.autoSyncScheduler?.request();}
+  }
+  private async validateWikiLocations(snapshot:Settings) {
+    snapshot.knownWikiLocations=[...new Set([...this.settings.knownWikiLocations,...snapshot.knownWikiLocations,...(this.settings.wikiLocation?[this.settings.wikiLocation]:[])])];
+    const roots=this.corpusRoots(snapshot), vault=this.physicalVault();
+    if(snapshot.wikiLocation){
+      const target=await wikiTarget(vault,this.app.vault.configDir,snapshot.wikiLocation,roots);
+      snapshot.wikiLocation=target.location;
+    }
+    for(const location of snapshot.knownWikiLocations) {
+      const target=path.resolve(vault,location);
+      if(roots.some(root=>contains(root,target)||contains(target,root)))throw new Error(uiText('知识库与阅读语料库需要各自独立的目录'));
+    }
+  }
+  async applySettings(input: Settings, migration?:ReadingLibrary) {
     const snapshot = parseSettings(input);
-    const result = this.saving.then(async()=> { if(snapshot.archiveDirectory){
+    const result = this.saving.then(async()=> {
+      if(this.migrating&&this.migrating!==migration)throw new Error(uiText('正在复制阅读库，完成后可继续写入。'));
+      await this.validateWikiLocations(snapshot);
+      if(snapshot.archiveDirectory){
         const archive=this.archiveFor(snapshot);
-        const known=this.settings.initializedArchives.includes(archive.root)||this.archives.has(archive.root)&&this.settings.archiveDirectory!==snapshot.archiveDirectory;
+        const known=this.settings.initializedArchives.includes(archive.identity)||this.archives.has(archive.identity)&&this.settings.archiveDirectory!==snapshot.archiveDirectory;
         await archive.connect(!known&&(snapshot.archiveDirectory!==this.settings.archiveDirectory || snapshot.directory!==this.settings.directory));
-        snapshot.initializedArchives=[...new Set([...this.settings.initializedArchives,archive.root])];
+        snapshot.initializedArchives=[...new Set([...this.settings.initializedArchives,archive.identity])];
         await new ReadingLibrary(archive,archive.root).checkpoint();
-        this.archives.set(archive.root,archive);
+        this.archives.set(archive.identity,archive);
       }else snapshot.directory=await this.validateStorage(snapshot.directory);snapshot.initializedDirectories=[...new Set([...this.settings.initializedDirectories,...snapshot.initializedDirectories,...(this.app.vault.getAbstractFileByPath(snapshot.directory) instanceof TFolder?[snapshot.directory]:[])])];snapshot.directoryApproved=true;await this.saveData(snapshot); this.settings=snapshot;configureLanguage(snapshot.interfaceLanguage,getLanguage());this.configurationIssue='';this.pausedStorageRoots.delete(snapshot.directory); this.createLibrary(); this.syncSummary=''; this.configureAutoSync(); this.refresh(); void this.refreshSubscriptions(); void this.refreshXStatus(); void this.autoSyncScheduler?.request(); this.autoExplore(); });
     this.saving=result.catch(()=>{}); await result;
   }
@@ -496,12 +628,12 @@ export default class SourceWorkbench extends Plugin implements WorkbenchHost {
     this.categories = state.categories;
     this.collectionScope=state.collectionScope;this.collectionStartedAt=state.collectionStartedAt;this.catchupDays=state.catchupDays;
     this.collectionStatusUrl = collectionStatusUrl(state.sources.map(source => source.config));
-    this.sources = state.sources.map(receipt => ({ registry_id: receipt.config.id, display_name: receipt.name, original_name: receipt.config.accountName ?? registeredSources.find(source => source.registry_id === receipt.config.id)?.display_name ?? receipt.name, platform: receipt.config.platform, categoryId: receipt.config.categoryId ?? receipt.config.topic ?? undefined,
+    this.sources = state.sources.map(receipt => ({ registry_id: receipt.config.id, display_name: receipt.name, original_name: receipt.config.accountName ?? registeredSources.find(source => source.registry_id === receipt.config.id)?.display_name ?? receipt.name, platform: receipt.config.platform, categoryId: receipt.config.categoryId ?? receipt.config.topic ?? undefined,topic:receipt.config.topic??undefined,priority:receipt.config.priority,
       verification_status: 'subscription', enabled:receipt.config.enabled,collectionStatus:receipt.status,daily:receipt.daily,
       recentChecks: receipt.recentChecks, lastFailure: receipt.lastFailure,
       collectionIssue: receipt.status === 'error' ? collectionIssueKind(receipt.error) : undefined,
       publicationDates:state.collectionScope==='today'&&receipt.config.platform==='wechat'?receipt.publicationDates??{}:undefined,
-      collectionReceipt:{status:receipt.status,lastAttempt:receipt.lastAttempt,lastSuccess:receipt.lastSuccess,nextDue:receipt.nextDue,imported:receipt.imported,pending:receipt.pending,kind:receipt.status==='error'?collectionIssueKind(receipt.error):undefined},
+      collectionReceipt:{status:receipt.status,lastAttempt:receipt.lastAttempt,lastSuccess:receipt.lastSuccess,nextDue:receipt.nextDue,imported:receipt.imported,pending:receipt.pending,filtered:receipt.filtered,kind:receipt.status==='error'?collectionIssueKind(receipt.error):undefined},
       subscriptionStatus: readerLanguage()==='en'?(receipt.status==='error'?'Collection incomplete · '+collectionIssueKind(receipt.error):({ok:'Last check succeeded',waiting:'Waiting for check',running:'Collecting',paused:'Paused','not-configured':'Feed URL missing'})[receipt.status]):subscriptionStatusText(receipt) + (receipt.status === 'ok' && receipt.collectionMethod === 'browser' ? uiText(" · 本机浏览器补抓") : '') + (receipt.status === 'ok' && receipt.collectionMethod === 'public-page' ? uiText(" · 主页备用检查") : '') + (receipt.daily?.undated ? uiText(" · {0}条发布时间待核对", receipt.daily.undated) : '') }));
     const enabled = state.sources.filter(source => source.config.enabled).length;
     const failed = state.sources.filter(source => source.config.enabled && source.status === 'error');
@@ -517,7 +649,7 @@ export default class SourceWorkbench extends Plugin implements WorkbenchHost {
     if (connection.serviceUrl === this.settings.serviceUrl && connection.serviceToken === this.settings.serviceToken) { this.showSubscriptions(next); this.refresh(); }
     return enabled ? uiText("已开启「{0}」订阅，将继续检查新内容", source.name) : uiText("已关闭「{0}」订阅，不再抓取；已收录材料保留", source.name);
   }
-  async openFile(path: string) { checkReadingPath(this.library.root,path); const archive=this.archives.get(this.library.root);
+  async openFile(path: string) { checkReadingPath(this.library.root,path); const archive=this.binding().archive;
     if(archive){
       const task=this.app.vault.getAbstractFileByPath(path);
       if(task instanceof TFile && /\/知识接续\/[a-f0-9]{20}-[a-f0-9]{20}\.md$/.test(path)){await this.app.workspace.getLeaf('tab').openFile(task);return;}
@@ -591,10 +723,10 @@ export default class SourceWorkbench extends Plugin implements WorkbenchHost {
         if(!feed.hasMore) {
           const conflicts=await library.conflicts(); let dailyMessage = '';
           if (!background && settings.autoDailyAi) {
-            try { await this.reviewDaily(library, settings,updatesForDay(await library.list(),sourceSnapshot,beijingDate()).map(itemKey)); }
+            try { await this.reviewDaily(library, settings,updatesForDay(await library.list(),sourceSnapshot,beijingDate(),settings.updatesPreferences).map(itemKey)); }
             catch (error) { dailyMessage = uiText("；AI 导读未更新：{0}", friendlyError(error)); }
           }
-          try { await library.saveDaily(dailyOptions(settings), await reviewContext(settings.learningGoals, settings.guideModel, settings.guideUrl),updatesForDay(await library.list(),sourceSnapshot,beijingDate()).map(itemKey),this.groupMap(await library.list(),sourceSnapshot)); }
+          try { await library.saveDaily(dailyOptions(settings), await reviewContext(settings.learningGoals, settings.guideModel, settings.guideUrl),updatesForDay(await library.list(),sourceSnapshot,beijingDate(),settings.updatesPreferences).map(itemKey),this.groupMap(await library.list(),sourceSnapshot)); }
           catch (error) { dailyMessage += uiText("；今日清单未更新：{0}", friendlyError(error)); }
           const failed = subscriptions.sources.filter(source => source.config.enabled && source.status === 'error').length;
           return uiText("已采集材料已同步{0}{1}{2}{3}", this.library!==library ? uiText("，材料保存在 {0}", library.root) : '', subscriptions.running ? uiText("；后台仍在采集") : failed ? uiText("；{0} 个来源采集未完成，详情见信源", failed) : '', conflicts.length ? uiText("；{0} 个已批注文件保留原内容，请查看材料覆盖说明", conflicts.length) : '', dailyMessage);
@@ -609,7 +741,8 @@ export default class SourceWorkbench extends Plugin implements WorkbenchHost {
     const settings = { ...this.settings }; const context = await reviewContext(settings.learningGoals, settings.guideModel, settings.guideUrl);
     return makeDailyPlan(this.groupedItems(items), dailyOptions(settings), await library.reviews(), context);
   }
-  get historyOptions() { return { maxItems: this.settings.historyMaxItems, sources: this.sources }; }
+  get historyOptions() { return { maxItems: this.settings.historyMaxItems, sources: this.sources,preferences:this.settings.historyPreferences }; }
+  get updatesPreferences(){return this.settings.updatesPreferences;}
   async readHistoryHighlights(library: ReadingLibrary, excludedUrls: string[], options = this.historyOptions) {
     this.assertWritable();
     return library.historyHighlights({ ...options, excludedUrls });
@@ -618,7 +751,7 @@ export default class SourceWorkbench extends Plugin implements WorkbenchHost {
   private groupMap(items:ReadingItem[],sources=this.sources){return new Map(this.groupedItems(items,sources).map(item=>[itemKey(item),{topic:item.topic,categoryId:item.categoryId,categoryName:item.categoryName}]));}
   async saveDaily() {
     const library = this.library; const settings = { ...this.settings };
-    const items=updatesForDay(await library.list(),this.sources,beijingDate()),keys=items.map(itemKey),groups=this.groupMap(items);
+    const items=updatesForDay(await library.list(),this.sources,beijingDate(),settings.updatesPreferences),keys=items.map(itemKey),groups=this.groupMap(items);
     const path = await library.saveDaily(dailyOptions(settings), await reviewContext(settings.learningGoals, settings.guideModel, settings.guideUrl),keys,groups);
     if (this.library === library) await this.openFile(path); return path;
   }
@@ -626,12 +759,12 @@ export default class SourceWorkbench extends Plugin implements WorkbenchHost {
   async reviewDailyFor(items:ReadingItem[],library:ReadingLibrary){return this.reviewDaily(library,{...this.settings},items.map(itemKey));}
   async reviewDaily(library = this.library, settings = { ...this.settings },itemKeys?:readonly string[]) {
     const sources=this.sources.map(source=>({...source}));
-    let session = this.reviewSessions.get(library.root);
-    if (!session) { session = new DailyReviewSession(library); this.reviewSessions.set(library.root, session); }
+    let session = this.reviewSessions.get(library);
+    if (!session) { session = new DailyReviewSession(library); this.reviewSessions.set(library, session); }
     if (!session.pendingSave && !session.pendingRejected && (!settings.guideUrl || !settings.guideModel || !settings.guideKey)) throw new Error(uiText("请在连接与设置中配置轻处理模型（DeepSeek Flash）的基础地址、模型名和 API Key；规则精选已经可用"));
     // A pending save bypasses changed configuration and even an empty current candidate list.
     const pending = session.pendingSave ?? session.pendingRejected?.receipt;
-    const eligible=await library.list();const keys=new Set(itemKeys??updatesForDay(eligible,sources,beijingDate()).map(itemKey));
+    const eligible=await library.list();const keys=new Set(itemKeys??updatesForDay(eligible,sources,beijingDate(),settings.updatesPreferences).map(itemKey));
     const batch = pending ? { receipt: pending, messages: [], candidates: [] } : await buildReviewBatch(this.groupedItems(eligible.filter(item=>keys.has(itemKey(item))),sources), dailyOptions(settings), settings.guideModel, settings.guideUrl);
     await session.run(batch, settings.dailyAiLimit, messages => this.answerReview(messages, settings));
     let warning = '';
@@ -654,11 +787,11 @@ export default class SourceWorkbench extends Plugin implements WorkbenchHost {
     return { content, usage };
   }
   async importUrl() {
-    const library=this.library; const settings={...this.settings};
+    const library=this.library; const settings=structuredClone(this.settings);
     const input = await new LinkModal(this.app,this.claudianReason).ask(); if (!input) return false;
     const host=new URL(input.url).hostname;const isX=['x.com','www.x.com','twitter.com','www.twitter.com'].includes(host);const isVideo=['youtube.com','www.youtube.com','m.youtube.com','youtu.be','bilibili.com','www.bilibili.com'].includes(host);
     const response = await this.service(isVideo?'/v1/transcript':isX?'/v1/exploration/x/free/post':'/v1/import',isVideo||isX?{url:input.url,topic:input.topic}:{ format: 'url', url: input.url, topic: input.topic },settings) as { material: unknown };
-    const saved=await library.import(response.material);this.refresh();if(input.handoff)return this.handoffKnowledge(saved,library,input.mode);return this.library===library ? true : uiText("链接已导入 {0}", library.root);
+    const saved=await library.import(response.material);this.refresh();if(input.handoff)return this.handoffKnowledge(saved,library,input.mode,false,settings);return this.library===library ? true : uiText("链接已导入 {0}", library.root);
   }
   async importFile() {
     const library=this.library;const settings=structuredClone(this.settings);let saved:ReadingItem;
@@ -676,7 +809,7 @@ export default class SourceWorkbench extends Plugin implements WorkbenchHost {
       const response = await this.service('/v1/import', { format, title, identity:options.identity,topic:options.topic, content: extension === 'pdf' ? Buffer.from(await selected.arrayBuffer()).toString('base64') : await selected.text() },settings) as { material: unknown };
       saved=await library.import(response.material);
     } else throw new Error(uiText("支持 Markdown、HTML 与 PDF 文件"));
-    this.refresh();if(options.handoff)return this.handoffKnowledge(saved,library,options.mode);return this.library===library ? true : uiText("文件已导入 {0}", library.root);
+    this.refresh();if(options.handoff)return this.handoffKnowledge(saved,library,options.mode,false,settings);return this.library===library ? true : uiText("文件已导入 {0}", library.root);
   }
 
 }
@@ -753,8 +886,9 @@ class SubscriptionsModal extends Modal {
   }
   private render(container: HTMLElement, initial: SubscriptionsView) {
     clearTimeout(this.timer); container.empty();
-    const draft = initial.sources.map(source => ({ ...source.config })); const categories = structuredClone(initial.categories);
+    const draft = initial.sources.map(source => structuredClone(source.config)); const categories = structuredClone(initial.categories);
     let revision = initial.revision; let saving = false; let catchupDays = initial.catchupDays ?? 0;
+    let collectionScope=initial.collectionScope??'today';
     const receipts = new Map<string, HTMLElement>(); const groups = new Map<string, HTMLElement>();
     const message = container.createEl('p', { attr: { role: 'status' } });
     const update = (view: SubscriptionsView) => {
@@ -763,7 +897,10 @@ class SubscriptionsModal extends Modal {
         const status = ({ 'not-configured': uiText("未配置更新链接"), paused: uiText("已暂停"), waiting: uiText("等待检查"), running: uiText("正在检查"), ok: uiText("检查成功"), error: uiText("检查失败") })[source.status];
         const checked = source.lastAttempt ? new Date(source.lastAttempt).toLocaleString('zh-CN', { timeZone: 'Asia/Shanghai' }) : uiText("尚未实采");
         const node = receipts.get(source.config.id);
-        if (node) node.textContent = uiText("{0} · {1} · 本轮新增 {2} 项{3}{4}{5}{6}{7}{8}", source.status === 'error' ? subscriptionStatusText(source) : status, checked, source.imported, source.catchupImported ? uiText("（其中补收旧文 {0} 项）", source.catchupImported) : '', source.collectionMethod === 'browser' ? uiText(" · 本机浏览器补抓") : '', source.config.platform === 'youtube' && source.collectionMethod === 'direct-api' ? uiText(" · YouTube官方接口") : '', source.pending ? uiText(" · 待继续 {0} 项", source.pending) : '', source.error ? `\n${redactCollectionError(source.error)}` : '', source.lastFailure ? uiText("\n最近失败 {0}：{1}", new Date(source.lastFailure.checkedAt).toLocaleString('zh-CN', { timeZone: 'Asia/Shanghai' }), source.lastFailure.message) : '');
+        if (node) {
+          node.textContent = uiText("{0} · {1} · 本轮新增 {2} 项{3}{4}{5}{6}{7}{8}", source.status === 'error' ? subscriptionStatusText(source) : status, checked, source.imported, source.catchupImported ? uiText("（其中补收旧文 {0} 项）", source.catchupImported) : '', source.collectionMethod === 'browser' ? uiText(" · 本机浏览器补抓") : '', source.config.platform === 'youtube' && source.collectionMethod === 'direct-api' ? uiText(" · YouTube官方接口") : '', source.pending ? uiText(" · 待继续 {0} 项", source.pending) : '', source.error ? `\n${redactCollectionError(source.error)}` : '', source.lastFailure ? uiText("\n最近失败 {0}：{1}", new Date(source.lastFailure.checkedAt).toLocaleString('zh-CN', { timeZone: 'Asia/Shanghai' }), source.lastFailure.message) : '');
+          if(source.filtered)node.append(' · '+uiText('按关键词略过 {0} 项',source.filtered));
+        }
       }
       if (this.connection.serviceUrl === this.plugin.settings.serviceUrl && this.connection.serviceToken === this.plugin.settings.serviceToken) {
         this.plugin.showSubscriptions(view); this.plugin.refresh();
@@ -772,10 +909,12 @@ class SubscriptionsModal extends Modal {
     const save = async (sources = draft, nextCategories = categories) => {
       if (this.closed || saving) throw new Error(uiText("订阅窗口已关闭或正在保存，请稍后重试"));
       saving = true;
-      const controls = [...container.querySelectorAll<HTMLInputElement | HTMLButtonElement | HTMLSelectElement>('input,button,select')].map(node => ({ node, disabled: node.disabled }));
+      const controls = [...container.querySelectorAll<HTMLInputElement | HTMLButtonElement | HTMLSelectElement | HTMLTextAreaElement>('input,button,select,textarea')].map(node => ({ node, disabled: node.disabled }));
       controls.forEach(({node}) => { node.disabled = true; });
       try {
-        const input = subscriptionUpdateSchema.parse({ revision, sources, categories: nextCategories, ...(catchupDays !== (initial.catchupDays ?? 0) ? { catchupDays } : {}) });
+        const input = subscriptionUpdateSchema.parse({ revision, sources, categories: nextCategories,
+          ...(collectionScope!==(initial.collectionScope??'today')?{collectionScope}:{}),
+          ...(catchupDays !== (initial.catchupDays ?? 0) ? { catchupDays } : {}) });
         const next = subscriptionsViewSchema.parse(await this.plugin.service('/v1/subscriptions', input, this.connection));
         revision = next.revision; update(next);
         if (!this.closed) { this.render(container, next); new Notice(uiText("订阅与分类已保存")); }
@@ -789,7 +928,7 @@ class SubscriptionsModal extends Modal {
       .addButton(button => button.setButtonText(uiText("管理分类")).onClick(() => {
         new CategoriesModal(this.app, categories, draft, next => save(draft, next)).open();
       }));
-    if (initial.collectionScope === 'today') new Setting(container).setName(uiText("断线与延迟补收"))
+    const catchup=new Setting(container).setName(uiText("断线与延迟补收"))
       .setDesc(uiText("补收前几天仍在订阅里的遗漏文章，公众号会核验原页面。文章归入原发布日期，不早于开始使用日期；暂停的来源不抓取。修改后请保存。"))
       .addDropdown(input => {
         input.selectEl.setAttribute('aria-label', uiText("断线与延迟补收"));
@@ -797,8 +936,12 @@ class SubscriptionsModal extends Modal {
         if (![0, 1, 3, 7].includes(catchupDays)) input.addOption(String(catchupDays), uiText("补收前 {0} 天", catchupDays));
         input.setValue(String(catchupDays)).onChange(value => { catchupDays = Number(value); });
       });
+    catchup.settingEl.hidden=collectionScope!=='today';
+    new Setting(container).setName(uiText('订阅取材范围')).addDropdown(input=>input.addOption('today',uiText('按发布日及补收天数')).addOption('feed-window',uiText('订阅源当前提供的全部内容')).setValue(collectionScope).onChange(value=>{
+      collectionScope=value as NonNullable<SubscriptionsView['collectionScope']>;catchup.settingEl.hidden=collectionScope!=='today';
+    }));
     if (initial.sources.some(source => source.config.platform === 'youtube')) this.renderYoutubeAccess(container.createDiv({ cls: 'sw-youtube-access' }));
-    new Setting(container).setName(uiText("选择来源")).addDropdown(input => {
+    if(initial.sources.length)new Setting(container).setName(uiText("选择来源")).addDropdown(input => {
       input.selectEl.setAttribute('aria-label', uiText("选择来源"));
       for (const source of initial.sources) input.addOption(source.config.id, source.name);
       input.setValue(initial.sources[0]!.config.id).onChange(value => {
@@ -822,10 +965,29 @@ class SubscriptionsModal extends Modal {
         input.onChange(value => { const category = categories.find(category => category.id === value)!; config.categoryId = value; config.topic = category.topic; });
       });
       new Setting(group).setName(uiText("订阅此来源")).setDesc(uiText("关闭并保存后停止抓取，已收录材料和阅读进度保留；以后可以重新开启。")).addToggle(input => { input.toggleEl.setAttribute('aria-label', uiText("{0}订阅开关", source.name)); input.setValue(config.enabled).onChange(value => { config.enabled = value; }); });
-      new Setting(group).setName(uiText("检查间隔")).addDropdown(input => {
-        for (const minutes of [...new Set([15, 30, 60, 180, 360, 1440, config.intervalMinutes])].sort((a,b) => a-b)) input.addOption(String(minutes), uiText("{0} 分钟", minutes));
-        input.setValue(String(config.intervalMinutes)).onChange(value => { config.intervalMinutes = Number(value); });
+      new Setting(group).setName(uiText("检查间隔")).setDesc(uiText('以分钟填写，可用范围 15–1440。')).addText(input => {
+        input.inputEl.type='number';input.inputEl.min='15';input.inputEl.max='1440';
+        input.setValue(String(config.intervalMinutes)).onChange(value => { config.intervalMinutes = value.trim()?Number(value):NaN; });
       });
+      new Setting(group).setName(uiText('每次最多检查几篇')).setDesc(uiText('1–100 篇，留空使用 30。余下候选留到后续检查。')).addText(input=>{
+        input.inputEl.type='number';input.inputEl.min='1';input.inputEl.max='100';
+        input.setValue(config.checkLimit?.toString()??'').onChange(value=>{config.checkLimit=value.trim()?Number(value):undefined;});
+      });
+      new Setting(group).setName(uiText('来源优先级')).setDesc(uiText('1 最高，4 最低，用于来讯和拾遗排序。')).addDropdown(input=>{
+        input.addOption('',uiText('使用默认'));
+        for(const n of [1,2,3,4])input.addOption(String(n),String(n));
+        input.setValue(config.priority?.toString()??'').onChange(value=>{config.priority=value?Number(value):undefined;});
+      });
+      for(const [key,label] of [['include','匹配关键词'],['exclude','排除关键词']] as const)new Setting(group).setName(uiText(label))
+        .setDesc(uiText('用逗号或换行分隔，在标题和已有正文中匹配。')).addTextArea(input=>{
+          input.inputEl.maxLength=600;input.setValue(config.articleFilter?.[key]??'').onChange(value=>{
+            const next={include:'',exclude:'',...config.articleFilter,[key]:value};
+            config.articleFilter=next.include.trim()||next.exclude.trim()?next:undefined;
+          });
+      });
+      new Setting(group).setDesc(uiText('移除这个来源并停止后续抓取，已收录材料保留在资料库。')).addButton(button=>button.setButtonText(uiText('移除来源')).onClick(async()=>{
+        try{await save(draft.filter(item=>item.id!==config.id));}catch(error){message.textContent=friendlyError(error);}
+      }));
       receipts.set(config.id, group.createEl('p', { cls: 'sw-subscription-receipt', attr: { 'data-subscription-id': config.id } }));
     }
     const refreshReceipts = async () => {
@@ -1019,31 +1181,65 @@ class WorkbenchSettings extends PluginSettingTab {
     const storage=group('storage',uiText("阅读目录与文件保存"),uiText("选择存储位置，保留正文、原件和阅读进度。"),true);
     const connection=group('connection',uiText("订阅连接与自动同步"),uiText("连接本机材料服务；同步已采集内容不会调用模型。"),true);
     const daily=group('daily',uiText("今日阅读与短导读"),uiText("可选功能。阅读预算只影响今日选读清单。"));
+    const history=group('history',uiText('拾遗设置'),uiText('设置每天补读的数量、题材和轮换方式。'));
+    const incoming=group('incoming',uiText('来讯设置'),uiText('配置来讯和今日选读里默认看到的订阅材料。'));
     const exploration=group('exploration',uiText("兴趣与主动发现"),uiText("寻找关注范围之外的内容，检索与AI筛选按已有配置调用。"));
+    const projects=group('projects',uiText('项目拆解设置'),uiText('自定义你想从项目中学习的内容。'));
     const x=group('x',uiText("X账号与搜索"),uiText("使用自己的账号或已配置渠道；搜索与发现共用每日推荐上限。"));
     const updates=group('updates',uiText("版本与更新"),uiText("社区版通过 Obsidian 的官方渠道更新。"));
     const claudian=group('claudian',uiText("Claudian 接续"),uiText("Claudian 更新后，在这里重新验证接续接口。"));
     const footer=container.createDiv({cls:'sw-settings-footer'});
-    const draft={...this.plugin.settings};
+    const draft=structuredClone(this.plugin.settings);
+    let corpusLocation=draft.archiveDirectory||draft.directory;
     new Setting(storage).setName(uiText("界面语言")).addDropdown(input=>input.addOption('system',uiText('跟随 Obsidian')).addOption('en','English').addOption('zh','简体中文').setValue(draft.interfaceLanguage).onChange(v=>{draft.interfaceLanguage=v as Settings['interfaceLanguage'];}));
     const claudianStatus=claudian.createEl('p',{attr:{role:'status','aria-label':uiText("Claudian 验证结果")},text:this.plugin.claudianStatus});
     new Setting(claudian).setName(uiText("验证当前 Claudian")).setDesc(uiText("检查会话、草稿保护和发送接口；通过后立即保存，无需点击底部保存配置。不会发送消息或调用模型。接口不兼容时显示具体原因。")).addButton(button=>button.setButtonText(uiText("验证 Claudian 接续")).onClick(async()=>{button.setDisabled(true);claudianStatus.setText(uiText("正在验证 Claudian 接续接口…"));try{const message=await this.plugin.verifyClaudian();claudianStatus.setText(message);new Notice(message);}catch(error){const message=friendlyError(error);claudianStatus.setText(uiText("验证未通过：{0}", message));new Notice(message);}finally{button.setDisabled(false);}}));
-    new Setting(daily).setName(uiText("历史精选每日上限")).setDesc(uiText("1～5项，默认2项；从全历史未读材料中兼顾价值和轮换。当天清单保存后固定，修改次日生效；不新增模型调用。")).addText(input => { input.inputEl.type='number'; input.inputEl.setAttribute('aria-label',uiText("历史精选每日上限")); input.setValue(String(draft.historyMaxItems)).onChange(value=>{draft.historyMaxItems=value.trim()?Number(value):NaN;}); });
+    const limit=(parent:HTMLElement,name:string,description:string,value:number,min:number,max:number,change:(n:number)=>void)=>{
+      new Setting(parent).setName(name).setDesc(description).addText(input=>{
+        input.inputEl.type='number';input.inputEl.min=String(min);input.inputEl.max=String(max);input.inputEl.setAttribute('aria-label',name);
+        input.setValue(String(value)).onChange(raw=>change(raw.trim()?Number(raw):NaN));
+      });
+    };
+    limit(history,uiText('历史精选每日上限'),uiText('1–12 项，默认 2 项。从次日清单开始按新配置选取。'),draft.historyMaxItems,1,maxHistoryItems,n=>{draft.historyMaxItems=n;});
+    limit(history,uiText('拾遗回看天数'),uiText('填写 0 时查看全部历史。'),draft.historyPreferences.lookback,0,3650,n=>{draft.historyPreferences.lookback=n;});
+    new Setting(history).setName(uiText('拾遗顺序')).addDropdown(input=>input.addOption('balanced',uiText('兼顾价值与轮换')).addOption('oldest',uiText('优先更早')).addOption('recent',uiText('优先较近')).setValue(draft.historyPreferences.order).onChange(raw=>{draft.historyPreferences.order=raw as Settings['historyPreferences']['order'];}));
+    new Setting(history).setName(uiText('纳入稍后读')).addToggle(input=>input.setValue(draft.historyPreferences.includeLater).onChange(value=>{draft.historyPreferences.includeLater=value;}));
+    new Setting(incoming).setName(uiText('来讯排序')).addDropdown(input=>input.addOption('sources',uiText('按来源分组')).addOption('newest',uiText('按发布时间倒序')).setValue(draft.updatesPreferences.order).onChange(raw=>{draft.updatesPreferences.order=raw as Settings['updatesPreferences']['order'];}));
+    limit(incoming,uiText('每组先展示几条'),uiText('用于按来源分组，展开可以查看其余更新。'),draft.updatesPreferences.preview,1,20,n=>{draft.updatesPreferences.preview=n;});
+    for(const [section,prefs] of [[history,draft.historyPreferences],[incoming,draft.updatesPreferences]] as const){
+      for(const [key,label] of [['include','匹配关键词'],['exclude','排除关键词']] as const)
+        new Setting(section).setName(uiText(label)).setDesc(uiText('用逗号或换行分隔，在标题和已有正文中匹配。')).addTextArea(input=>{
+          input.inputEl.maxLength=600;input.inputEl.setAttribute('aria-label',uiText(label));input.setValue(prefs[key]).onChange(value=>{prefs[key]=value;});
+        });
+      const choices=section.createEl('details');
+      choices.createEl('summary',{text:uiText('限定题材')});
+      choices.createEl('p',{text:uiText('全部关闭时显示所有题材。'),cls:'sw-muted'});
+      for(const topic of topics)new Setting(choices).setName(uiText(topicLabels[topic])).addToggle(input=>input.setValue(prefs.topics.includes(topic)).onChange(on=>{prefs.topics=on?[...prefs.topics,topic]:prefs.topics.filter(id=>id!==topic);}));
+    }
     new Setting(updates).setName(uiText("当前版本 v{0}", this.plugin.manifest.version)).setDesc(uiText("请在 Obsidian 的第三方插件页面检查和安装更新。"));
     const issueRow=this.plugin.configurationIssue?storage.createEl('p',{text:this.plugin.configurationIssue,cls:'sw-gap'}):null;
-    new Setting(storage).setName(uiText("外部语料库")).setDesc(uiText("选择 Vault 外的绝对路径，新材料写入此目录。清空可打开原有库内阅读目录。")).addText(input=>input.setPlaceholder(this.plugin.archiveSuggestion()).setValue(draft.archiveDirectory).onChange(value=>{draft.archiveDirectory=value.trim();showPreview();}));
-    const pathRow=new Setting(storage).setName(uiText("阅读目录")).setDesc(uiText("选择已有文件夹，或输入新的库内相对目录。保存前不创建文件夹；切换不移动旧材料。"));
+    const pathRow=new Setting(storage).setName(uiText('语料库路径')).setDesc(uiText('使用 Vault 内的相对路径，或库外专用文件夹的绝对路径。'));
+    new Setting(storage).setName(uiText('知识库路径')).setDesc(uiText('填入 Vault 内或库外的专用文件夹。留空时沿用旧 08_LLM Wiki 接续协议。')).addText(input=>{
+      input.inputEl.setAttribute('aria-label',uiText('知识库路径'));
+      input.setPlaceholder('Guanlan Wiki').setValue(draft.wikiLocation).onChange(value=>{draft.wikiLocation=value;showPreview();});
+    });
 
     const preview=storage.createDiv({cls:'sw-muted'});preview.setAttribute('aria-label',uiText("存储位置预览"));
     const showPreview=()=>{
       preview.empty();try{
-        const dir=storageRoot(draft.directory,this.app.vault.configDir);
-        const destination=draft.archiveDirectory?draft.archiveDirectory+' / '+dir:this.app.vault.getName()+' / '+dir;
+        const {directory,archiveDirectory}=this.plugin.corpusLocation(corpusLocation,draft.directory);
+        const dir=storageRoot(directory,this.app.vault.configDir);
+        const destination=archiveDirectory?path.join(archiveDirectory,dir):this.app.vault.getName()+' / '+dir;
         preview.createEl('p',{text:uiText('材料保存到 {0}',destination)});
-        preview.createEl('p',{text:draft.archiveDirectory?uiText('原件、正文和阅读进度存放在磁盘语料库。选中材料后，接续笔记和 Wiki 产物存放在本 Vault。'):uiText('原件和阅读笔记存放在当前 Vault 的阅读目录。')});
+        preview.createEl('p',{text:uiText('新知识产物保存到 {0}',draft.wikiLocation.trim()||'08_LLM Wiki')});
       }catch(error){preview.createEl('p',{cls:'sw-gap',text:friendlyError(error)});}
     };
-    pathRow.addText(input=>{input.setValue(draft.directory);input.inputEl.setAttribute('aria-label',uiText("阅读目录"));input.onChange(value=>{draft.directory=value;showPreview();});pathRow.addButton(button=>button.setButtonText(uiText("选择已有文件夹")).onClick(()=>new ReadingFolderPicker(this.app,this.plugin.readingDirectories,path=>{draft.directory=path;input.setValue(path);showPreview();}).open()));});
+    pathRow.addText(input=>{input.setValue(corpusLocation);input.inputEl.setAttribute('aria-label',uiText('语料库路径'));input.onChange(value=>{corpusLocation=value;showPreview();});pathRow.addButton(button=>button.setButtonText(uiText("选择已有文件夹")).onClick(()=>new ReadingFolderPicker(this.app,this.plugin.readingDirectories,folder=>{corpusLocation=folder;input.setValue(folder);showPreview();}).open()));});
+    if(this.plugin.canCopyCorpus)new Setting(storage).setName(uiText('复制当前语料库到库外')).setDesc(uiText('把上方路径填成库外绝对路径。复制并校验后切换，旧库保留供回退。')).addButton(button=>button.setButtonText(uiText('复制并切换')).onClick(async()=>{
+      button.setDisabled(true);
+      try{const copy=await this.plugin.migrateVaultCorpus(corpusLocation);new Notice(uiText('已校验并复制 {0} 个文件，现已切换语料库。',copy.files));this.renderInto(container,'storage');}
+      catch(error){new Notice(friendlyError(error));}finally{button.setDisabled(false);}
+    }));
     showPreview();
     type TextKey = { [K in keyof Settings]: Settings[K] extends string ? string extends Settings[K] ? K : never : never }[keyof Settings];
     const fields: [TextKey,string,string][] = [['serviceUrl',uiText("材料服务地址"),uiText("使用当前运行实例的地址。")],['serviceToken',uiText("材料服务令牌"),uiText("保存在本机，按实际服务数据目录取得。")],['guideUrl',uiText("轻处理模型 API 基础地址"),uiText("用于每日精选与短导读的 DeepSeek Flash 或兼容接口基础地址。")],['guideModel',uiText("轻处理模型名称"),uiText("按提供方控制台填实际模型名。每批最多12篇、每篇前2400字符。")],['guideKey',uiText("轻处理模型 API Key"),uiText("点击生成 AI 精选时发送候选摘选；仅用在所配置提供方。密钥保存在本仓库插件配置中，若同步配置目录，密钥也会随之同步。")]];
@@ -1060,7 +1256,11 @@ class WorkbenchSettings extends PluginSettingTab {
     new Setting(daily).setName(uiText("学习目标与起点")).setDesc(uiText("用于 AI 阅读价值评分；可以修改，旧导读仍保留但不沿用旧目标评分。")).addTextArea(input => { input.inputEl.setAttribute('aria-label', uiText("学习目标与起点")); input.inputEl.maxLength = 2000; input.setValue(draft.learningGoals).onChange(value => { draft.learningGoals = value; }); });
     new Setting(daily).setName(uiText("同步后自动生成 AI 精选")).setDesc(uiText("默认关闭。开启且配置轻处理模型后，每次同步按每日上限处理；相同批次复用，失败或结果未知不会重发。")).addToggle(input => { input.toggleEl.setAttribute('aria-label', uiText("同步后自动生成 AI 精选")); input.setValue(draft.autoDailyAi).onChange(value => { draft.autoDailyAi = value; }); });
 
-    new Setting(exploration).setName(uiText("每日自动推荐与项目拆解")).setDesc(uiText("Obsidian 运行时检查当天。远眺有缺额时用公开来源补齐。项目拆解每天生成一份，模型调用按你的接口计费。")).addToggle(input => { input.toggleEl.setAttribute('aria-label',uiText("每日自动推荐与项目拆解")); input.setValue(draft.autoExplore).onChange(value=>{draft.autoExplore=value;}); });
+    new Setting(exploration).setName(uiText('每日自动远眺')).setDesc(uiText('Obsidian 运行时查当天，缺额用公开来源补齐。')).addToggle(input=>input.setValue(draft.autoExplore).onChange(value=>{draft.autoExplore=value;}));
+    new Setting(projects).setName(uiText('自动生成项目拆解')).setDesc(uiText('Obsidian 运行时每天生成一份。模型调用由你的接口计费。')).addToggle(input=>input.setValue(draft.projectAuto).onChange(value=>{draft.projectAuto=value;}));
+    new Setting(projects).setName(uiText('想看哪些项目')).setDesc(uiText('可填写你要学习的主题、应用场景和作品类型。')).addTextArea(input=>{
+      input.inputEl.maxLength=1400;input.inputEl.setAttribute('aria-label',uiText('想看哪些项目'));input.setValue(draft.projectInterests).onChange(value=>{draft.projectInterests=value;});
+    });
     new Setting(exploration).setName(uiText("远眺每日条数")).setDesc(uiText("可填 11–30 条，默认 12 条。当天已开始的批次沿用原目标，修改次日生效。")).addText(input=>{
       input.inputEl.type='number'; input.inputEl.min=String(minDiscoveryTarget); input.inputEl.max=String(maxDiscoveryTarget);
       input.inputEl.setAttribute('aria-label',uiText("远眺每日条数"));
@@ -1081,7 +1281,7 @@ class WorkbenchSettings extends PluginSettingTab {
     new Setting(x).setName('SocialData API Key').setDesc(uiText("仅选择付费渠道时使用。当前因最低充值门槛暂缓；免费接法不需要此Key，也不调用此接口。")).addText(input=>{input.inputEl.type='password';input.inputEl.setAttribute('aria-label','SocialData API Key');input.setValue(draft.socialDataKey).onChange(value=>{draft.socialDataKey=value;});});
     new Setting(x).setName(uiText("X连接与用量")).setDesc(uiText("免费渠道查看本日搜索与缓存状态。选择SocialData时查看$0.50月度调用阈值；实际最低充值额度以支付页为准。")).addButton(button=>button.setButtonText(uiText("检查X连接")).onClick(async()=>{button.setDisabled(true);try{new Notice(await this.plugin.refreshXStatus(parseSettings(draft)));}catch(error){new Notice(friendlyError(error));}finally{button.setDisabled(false);}}));
     const errorRow=footer.createEl('p',{cls:'sw-gap'});errorRow.setAttribute('aria-label',uiText("配置保存结果"));
-    new Setting(footer).setName(uiText("保存配置")).setDesc(uiText("修改后点击保存；正在处理的材料继续保存到发起操作时的目录。")).addButton(button=>button.setButtonText(uiText("保存配置")).setCta().onClick(async()=>{button.setDisabled(true);try{await this.plugin.applySettings(draft);errorRow.setText(uiText("配置已保存"));issueRow?.remove();showPreview();new Notice(uiText("配置已保存"));}catch(error){const message=settingsError(error);errorRow.setText(message);new Notice(message);}finally{button.setDisabled(false);}}));
+    new Setting(footer).setName(uiText("保存配置")).setDesc(uiText("修改后点击保存；正在处理的材料继续保存到发起操作时的目录。")).addButton(button=>button.setButtonText(uiText("保存配置")).setCta().onClick(async()=>{button.setDisabled(true);try{await this.plugin.applySettings({...draft,...this.plugin.corpusLocation(corpusLocation,draft.directory)});errorRow.setText(uiText("配置已保存"));issueRow?.remove();showPreview();new Notice(uiText("配置已保存"));}catch(error){const message=settingsError(error);errorRow.setText(message);new Notice(message);}finally{button.setDisabled(false);}}));
     new Setting(connection).setName(uiText("检查服务连接")).addButton(button => button.setButtonText(uiText("检查连接")).onClick(async () => {button.setDisabled(true); try { const status = await this.plugin.service('/v1/status',undefined,parseSettings(draft)) as { subscriptions?: string }; new Notice(uiText("本地材料服务连接成功；{0}", status.subscriptions === 'configured' ? uiText("订阅已配置，实际结果见来源订阅") : uiText("更新收集器尚未配置"))); } catch(error) { new Notice(error instanceof Error ? error.message : uiText("连接失败")); } finally{button.setDisabled(false);} }));
   }
 }

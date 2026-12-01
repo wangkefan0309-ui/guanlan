@@ -3,6 +3,7 @@ import { ReadingLibrary } from '../src/core/library';
 import { historyDaySchema, historyDaysSchema } from '../src/core/history';
 import { restoreSettings, parseSettings, settingsDefaults } from '../src/core/settings';
 import type { FileStore, Material } from '../src/core/model';
+import { historyPreferencesSchema } from '../src/core/reading-preferences';
 
 class Files implements FileStore {
   data = new Map<string, Uint8Array>(); fail = false; writes: string[] = [];
@@ -24,6 +25,18 @@ async function setup(count = 12) {
 }
 
 describe('历史精选的真实材料轮换和保存', () => {
+  it('题材、正文关键词和回看窗口影响新清单，之前的日期及版本引用保持原样', async ()=>{
+    const {library,setDay}=await setup(2);
+    const original=(await library.historyHighlights()).days[0];
+    setDay(20);
+    const match=await library.import(material(81,{topic:'cognition',body:'用一个反例检查条件。',publishedAt:'2026-10-18T12:00:00Z'}));
+    await library.import(material(82,{topic:'cognition',body:'反例课程广告。',publishedAt:'2026-10-19T12:00:00Z'}));
+    await library.import(material(83,{topic:'cognition',body:'旧的反例练习。',publishedAt:'2026-09-01T12:00:00Z'}));
+    const preferences=historyPreferencesSchema.parse({topics:['cognition'],include:'反例',exclude:'广告',lookback:5,order:'recent'});
+    const archive=await library.historyHighlights({maxItems:12,preferences});
+    expect(archive.days[0]).toEqual(original);
+    expect(archive.days[1]?.picks.map(pick=>pick.id)).toEqual([match.id]);
+  });
   it('默认两项，覆盖多年历史；当天并发、刷新和重载复用首次清单', async () => {
     const { library, files } = await setup();
     const [first, concurrent] = await Promise.all([library.historyHighlights(), library.historyHighlights({ maxItems: 5 })]);
