@@ -27,7 +27,7 @@ const pages: [Page, string, string][] = [
   ['updates', '来讯', '订阅更新按日期汇集，只看所选日期发布的内容。'],
   ['explore', '远眺', '探索推荐，看看关注范围之外还有哪些内容值得读。'],
   ['history', '拾遗', '每天精选历史未读材料，接着读完曾经收藏的内容。'],
-  ['projects', '项目拆解', '每天看一个近期受关注的项目，了解它怎么做，有什么可以借鉴。'],
+  ['projects', '见微', '每天拆解一个近期受关注的项目，看它怎么做、生活里怎么用。'],
   ['library', '藏卷', '找到保存过的文章、视频、文字稿和文件，接着上次读。'],
   ['knowledge', '续思', '继续材料讨论，查看 Wiki 归纳与知识处理进度。'],
   ['sources', '信源', '管理订阅与分类，查看关注来源和实际采集结果。'],
@@ -778,7 +778,7 @@ export class Workbench {
     });
     label.append(input); dateBar.append(label);
     if (!isToday) dateBar.append(button(uiText('回到今天'), () => this.go('projects')));
-    dateBar.append(button(uiText('项目拆解设置'), () => this.host.configure('projects')));
+    dateBar.append(button(uiText('见微设置'), () => this.host.configure('projects')));
     main.append(dateBar);
     const run = this.projectRun?.date === this.projectDate ? this.projectRun : undefined;
     const report = run?.report;
@@ -830,7 +830,7 @@ export class Workbench {
     bar.append(title,dateCalendar({date:this.explorationDate,today,min,label:uiText("推荐日期"),state:this.explorationCalendar,counts:new Map(dates.map(date=>[date,this.exploration.filter(item=>item.run.date===date).length])),choose}));datesPanel.append(bar);
     const dateActions=el('div','sw-date-links'),previous=button(uiText("前一天"),()=>choose(shiftDay(this.explorationDate,-1))),next=button(uiText("后一天"),()=>choose(shiftDay(this.explorationDate,1)));previous.disabled=this.explorationDate<=min;next.disabled=this.explorationDate>=today;dateActions.append(previous,next);if(this.explorationDate!==today)dateActions.append(button(uiText("回到今天"),()=>choose(today),'sw-button sw-primary'));datesPanel.append(dateActions);main.append(datesPanel);
     const summary = el('section', 'sw-daily-summary');
-    const needsPublic = !!(day?.target && day.status === 'completed' && day.savedCount! < day.target);
+    const needsPublic = !!(day && !day.legacyX && (!day.target || (day.savedCount??0)<day.target) && day.status!=='started');
     const stateLabel = this.readWarning ? uiText("暂时无法核对推荐记录") : day?.target && day.summary ? day.summary
       : day?.legacyX ? uiText('旧版 X 精选 · {0} 条', dated.length)
       : day?.status==='failed'?uiText("这一天的探索未完成"):day?.status==='started'?uiText("这一天已有探索请求，结果尚未确认"):day?.status==='completed'?uiText("这一天的探索已完成 · {0} 项推荐", dated.length):uiText("这一天尚未生成推荐");
@@ -844,9 +844,10 @@ export class Workbench {
     if(day?.unranked?.length){const saved=this.details(uiText('本批已抓取的候选，模型尚未评分'), 'discovery-unranked');for(const item of day.unranked)saved.append(button(item.title,()=>this.host.openOriginal(item.url)));summary.append(saved);}
     if(day?.error)summary.append(el('p','sw-gap',day.error));if(day?.warnings.length){const warnings=this.details(uiText("本次检索的 {0} 条说明", day.warnings.length),`explore-warnings:${this.explorationDate}`);for(const warning of day.warnings)warnings.append(el('p','sw-muted',warning));summary.append(warnings);}
     if(this.explorationDate===today&&this.host.explorationSummary&&this.host.explorationSummary!==day?.summary)summary.append(el('p','sw-muted',this.host.explorationSummary));
-    if (day?.path || day?.legacyXPath || day?.supplementPaths?.length) {
+    if (day?.path || day?.legacyXPath || day?.legacyRunPath || day?.supplementPaths?.length) {
       const notes = this.details(uiText('推荐笔记'), 'discovery-notes:' + this.explorationDate);
       if (day.path) notes.append(this.operation(uiText('打开这一天的推荐笔记'), () => this.host.openFile(day.path!)));
+      if (day.legacyRunPath) notes.append(this.operation(uiText('打开升级前的推荐笔记'), () => this.host.openFile(day.legacyRunPath!)));
       if (day.legacyXPath) notes.append(this.operation(uiText('打开旧版 X 精选笔记'), () => this.host.openFile(day.legacyXPath!)));
       for (const [index, path] of (day.supplementPaths ?? []).entries()) notes.append(this.operation(uiText('打开补充推荐笔记 {0}', index + 1), () => this.host.openFile(path)));
       summary.append(notes);

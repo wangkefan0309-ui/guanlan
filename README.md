@@ -24,7 +24,7 @@ Guanlan is an Obsidian plugin that brings together updates from WeChat Official 
 
 **Optional connections:** The separately run service fetches the sites and feeds you configure. AI features use your configured provider (DeepSeek by default); search may also use Tavily or X. Some feeds, search and model services may require an account or payment. Local import reads the file you select, including files outside the Vault. Claudian handoff is optional and sends only the selected material and task context to Claudian.
 
-## Using Guanlan Reader 0.23
+## Using Guanlan Reader 0.24
 
 ![Today in Guanlan Reader, English interface in a local test vault](docs/assets/reader-english.png)
 
@@ -34,7 +34,7 @@ Set the **Corpus path** and **Wiki path** separately under Library and storage. 
 
 **Follow a source.** In Sources → Add source, choose Bluesky, Mastodon, PeerTube, Newsletter/Substack or Podcast RSS and verify its public profile or feed. The collector also supports WeChat RSS, YouTube, Bilibili and ordinary RSS/Atom. Video and podcast descriptions have their own coverage label. The collector computer needs network access to each host. Source receipts show when the collector checked, how many items it saved, and when it will retry. The sync result reports the separate transfer to your reading library.
 
-**Discover** picks 12 items a day by default from public sites and X when connected. Set a target from 11 to 30 and choose areas of interest. When sources come up short, the workbench shows the gap and looks for more public candidates. **Project breakdown** produces one report a day, with a link, source excerpt, a practical use and something to try in your own projects.
+**Discover** picks 12 items a day by default from public sites and X when connected. Set a target from 11 to 30 and choose areas of interest. When sources come up short, the workbench shows the gap and looks for more public candidates. **Project Lens** produces one report a day, with a link, source excerpt, a practical use and something to try in your own projects.
 
 **Read with Claudian.** After you hand off an item, the chosen Wiki holds a source manifest, a plain-language reader note and a dossier with quotes. You can find the verified results by topic in the workbench. Existing fanos-raw users can leave the Wiki path blank to keep their established workflow. [Knowledge handoff](docs/knowledge-integration.md)
 
@@ -311,7 +311,7 @@ Captured HTML preserves the fetched response. Remote images in Markdown may stil
 | **拾遗 / 来讯** (Rediscover / Updates) | Set topics and keywords separately. Adjust the Rediscover count, lookback and order, and choose the order and first items shown in Updates. |
 | **信源** (Sources) | Set the interval, items checked per run, filters, priority and category per source. |
 | **兴趣与主动发现** (Discovery) | Choose your topics, search provider, keywords and preferences. The daily target is 11–30 items, with a default of 12. |
-| **项目拆解** (Project breakdown) | Set what you want to learn and choose whether to generate the daily report automatically. |
+| **见微** (Project Lens) | Set what you want to learn and choose whether to generate the daily report automatically. |
 | **X账号与搜索** (X account and search) | Include or exclude X, and choose a free account connection or a paid provider. **连接X账号** opens a dedicated login window, and **检查X连接** shows connection state. |
 | **Claudian 接续** (Claudian handoff) | Verify the installed version. Choose discussion or direct Wiki handoff for each item. |
 | **版本与更新** (Updates) | See the installed version. Check for and install community releases from Obsidian's Community plugins settings. |

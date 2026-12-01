@@ -9,7 +9,7 @@ export const knowledgeModeSchema = z.enum(['discussion', 'direct-wiki']);
 export type KnowledgeMode = z.infer<typeof knowledgeModeSchema>;
 const receiptSchema = z.object({ schema: z.literal(1), id: digest, version: digest, originalHash: digest,
   originalPath: z.string(), rawPath: z.string(), sourceId: z.string().regex(/^SRC-[a-f0-9]{12}$/),
-  taskPath: z.string(), textPath: z.string(), createdAt: z.iso.datetime(), mode:knowledgeModeSchema.optional(), wikiRequestedAt:z.iso.datetime().optional(), wikiSubmittedAt:z.iso.datetime().optional(), conversationId: z.string().min(1).max(240).optional(), recovery:z.boolean().optional(), previousConversationId:z.string().min(1).max(240).optional(), queuedAt:z.iso.datetime().optional(),cancelledAt:z.iso.datetime().optional(),submittedAt:z.iso.datetime().optional(), delivery:z.literal('reader-agent-v1').optional(),inputCoverage:z.enum(['full','partial','metadata']).optional(), sourceOffset:z.number().int().nonnegative().optional(), referencePath:z.string().optional(), referenceHash:digest.optional(), taskHash:digest.optional(), textHash:digest.optional(),wikiLocation:z.string().min(1).max(1024).optional(),wikiStaging:z.literal(true).optional() }).strict();
+  taskPath: z.string(), textPath: z.string(), createdAt: z.iso.datetime(), mode:knowledgeModeSchema.optional(), wikiRequestedAt:z.iso.datetime().optional(), wikiSubmittedAt:z.iso.datetime().optional(), conversationId: z.string().min(1).max(240).optional(), recovery:z.boolean().optional(), previousConversationId:z.string().min(1).max(240).optional(), queuedAt:z.iso.datetime().optional(),cancelledAt:z.iso.datetime().optional(),submittedAt:z.iso.datetime().optional(), delivery:z.literal('reader-agent-v1').optional(),inputCoverage:z.enum(['full','partial','metadata']).optional(), sourceOffset:z.number().int().nonnegative().optional(), referencePath:z.string().optional(), referenceHash:digest.optional(), taskHash:digest.optional(), textHash:digest.optional(),wikiLocation:z.string().min(1).max(1024).optional(),wikiStaging:z.literal(true).optional(),wikiKey:z.string().regex(/^[a-f0-9]{12}$/).optional() }).strict();
 export type KnowledgeReceipt = z.infer<typeof receiptSchema>;
 export type KnowledgeStatus = { label: string; receipt: KnowledgeReceipt | null; runId?: string; outputs: string[]; topics?: string[]; issue?: string };
 export function knowledgePending(receipt:KnowledgeReceipt):boolean {
@@ -56,6 +56,7 @@ export class KnowledgePipeline {
     for (const path of [receipt.originalPath,receipt.taskPath,receipt.textPath]) checkReadingPath(this.root,path);
     if(receipt.referencePath)checkReadingPath(this.root,receipt.referencePath);
     if(!!receipt.referenceHash!==!!receipt.referencePath)throw new Error('Invalid RAW reference.');
+    if(receipt.wikiKey&&(!receipt.wikiLocation||receipt.wikiKey!==receipt.referenceHash?.slice(0,12)))throw new Error('知识库产物路径与来源回执不匹配');
     return receipt;
   }
   async receipt(item: Pick<ReadingItem,'id'|'version'>): Promise<KnowledgeReceipt|null> {
@@ -103,6 +104,7 @@ export class KnowledgePipeline {
         await this.ensure(receipt.referencePath,reference);
         receipt.referenceHash=await hash(reference);
         receipt.sourceId='SRC-'+receipt.referenceHash.slice(0,12);
+        if(wiki)receipt.wikiKey=receipt.referenceHash.slice(0,12);
         receipt.rawPath=wiki ? portableWikiPaths(receipt).raw : '08_LLM Wiki/RAW/workbench-reference-'+receipt.referenceHash+'.json';
         if (wiki) {
           receipt.wikiLocation = wiki.location;

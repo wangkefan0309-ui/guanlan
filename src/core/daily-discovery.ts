@@ -79,7 +79,7 @@ function suggestedTopic(candidate: ExplorationCandidate, topics: DiscoveryTopic[
 function industryNews(candidate: ExplorationCandidate) {
   const headline=candidate.title;
   if(/\b(?:how (?:to|we|it)|why|explained|guide|tutorial|case study)\b|教程|实测|复盘|原理|怎么|如何/i.test(headline))return false;
-  return candidate.topicHint==='industry'||/\b(?:launch(?:es|ed)?|unveil(?:s|ed)?|acquir(?:es|ed)|funding round|stock surge)\b|发布新[款品版]|宣布发布|获融资|股价上涨|完成收购/i.test(headline);
+  return candidate.topicHint==='industry'||/\b(?:launch(?:es|ed)?|releas(?:e|es|ed)|rolls? out|unveil(?:s|ed)?|acquir(?:es|ed)|funding round|stock surge)\b|发布新[款品版]|宣布发布|获融资|股价上涨|完成收购/i.test(headline);
 }
 
 const reviewRow = z.object({
@@ -131,7 +131,7 @@ export function dailyEntries(candidates: ExplorationCandidate[], reviewed: Explo
     const uncertainty = candidate.linkedEvidence
       ? (language === 'en' ? 'Based on the post and a short excerpt from its link.' : '依据帖文和外链摘录。')
       : (language === 'en' ? 'Based on the available excerpt.' : '依据当前可读摘录。');
-    if (reviewed && reviewed.label !== 'UNKNOWN') return { ...reviewed, event: reviewed.event ?? '', kind: 'learning', uncertainty, quoteIndex: 0 };
+    if (reviewed && reviewed.label !== 'UNKNOWN') return { ...reviewed, section, event: reviewed.event ?? '', kind: 'learning', uncertainty, quoteIndex: 0 };
     return { id: candidate.id, section, score: candidate.topicHint ? 50 : 42, label: section ? 'PASS' : 'UNKNOWN', kind: 'learning',
       reason: (candidate.linkedEvidence?.excerpt ?? candidate.excerpt).trim().slice(0, 200) || candidate.title, uncertainty, quoteIndex: 0, event: '', fromSource: true };
   });
@@ -162,7 +162,7 @@ export function selectDailyDiscovery(candidates: ExplorationCandidate[], entries
   for(const item of ranked)for(const key of item.keys)conflicts.set(key,(conflicts.get(key)??0)+1);
   const publisherLimit = Math.ceil(target / 2);
   const industryLimit = Math.max(1, Math.floor(target / 10));
-  const propose = (limit:number, omit?:string) => {
+  const propose = (limit:number, omit?:string, diversify=false) => {
     const selected:typeof ranked=[], publishers=new Map<string,number>(),sections=new Map<DiscoveryTopic,number>(),seen=new Set<string>();
     const record=(item:typeof ranked[number])=>{
       publishers.set(item.host,(publishers.get(item.host)??0)+1);
@@ -172,7 +172,10 @@ export function selectDailyDiscovery(candidates: ExplorationCandidate[], entries
     previous.forEach(record);
     const choose=(topic?:DiscoveryTopic)=>{
       if(previous.length+selected.length>=target)return false;
-      const priority=(item:typeof ranked[number])=>item.score-27*(publishers.get(item.host)??0)-12*(sections.get(item.entry.section!)??0);
+      const priority=(item:typeof ranked[number])=>{
+        const collisionCost=diversify?80*item.keys.filter(key=>(conflicts.get(key)??0)>1).length:0;
+        return item.score-27*(publishers.get(item.host)??0)-12*(sections.get(item.entry.section!)??0)-collisionCost;
+      };
       const next=ranked.filter(item=>item.candidate.id!==omit&&(!topic||item.entry.section===topic)&&(publishers.get(item.host)??0)<limit
         && (item.entry.section!=='industry'||(sections.get('industry')??0)<industryLimit)&&!item.keys.some(key=>seen.has(key)))
         .sort((a,b)=>priority(b)-priority(a)||a.candidate.id.localeCompare(b.candidate.id))[0];
@@ -189,6 +192,10 @@ export function selectDailyDiscovery(candidates: ExplorationCandidate[], entries
   for (const winner of best.filter(item=>item.keys.some(key=>(conflicts.get(key)??0)>1))) {
     if(!missing())break;
     const alternate=propose(publisherLimit,winner.candidate.id);
+    if(alternate.length>best.length)best=alternate;
+  }
+  if(missing()){
+    const alternate=propose(publisherLimit,undefined,true);
     if(alternate.length>best.length)best=alternate;
   }
   if(missing()) {

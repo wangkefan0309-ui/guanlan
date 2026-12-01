@@ -283,7 +283,7 @@ export default class SourceWorkbench extends Plugin implements WorkbenchHost {
     const settings = structuredClone(this.settings); const reading = this.library; const exploration = this.explorationFor(reading);
     const historyOptions = structuredClone(this.historyOptions), language = readerLanguage();
     if (automatic && !settings.autoExplore) return '';
-    const original = (await exploration.runs()).find(run => run.date === beijingDate());
+    const original = (await exploration.restoreSaved()).find(run => run.date === beijingDate());
     const hasModel = !!(settings.guideUrl && settings.guideModel && settings.guideKey);
     const nativeSearch = hasModel && settings.searchProvider === 'deepseek-web' && apiBase(settings.guideUrl) === 'https://api.deepseek.com';
     if (!exploration.pendingSave && !original && !settings.serviceToken && !nativeSearch) {
@@ -310,8 +310,7 @@ export default class SourceWorkbench extends Plugin implements WorkbenchHost {
       const publicSources=async()=>{
         const results=await Promise.allSettled([this.publicReading(settings,2),this.publicReading(settings,1),this.publicReading(settings,3)]);
         const unavailable={candidates:[],snapshots:[],warnings:[uiText('公开网站更新暂时无法读取。')],credits:0};
-        const [second,first,third]=results.map(result=>result.status==='fulfilled'?result.value:unavailable);
-        return mergeDailySearch(second!,first!,third!);
+        return results.map(result=>result.status==='fulfilled'?result.value:unavailable);
       };
       await exploration.supplementDaily(publicSources,knownUrls,language,automatic,{maxItems:settings.explorationMaxItems,sections:settings.discoveryTopics});
     }
@@ -1216,7 +1215,7 @@ class WorkbenchSettings extends PluginSettingTab {
     const history=group('history',uiText('拾遗设置'),uiText('设置每天补读的数量、题材和轮换方式。'));
     const incoming=group('incoming',uiText('来讯设置'),uiText('配置来讯和今日选读里默认看到的订阅材料。'));
     const exploration=group('exploration',uiText("兴趣与主动发现"),uiText("寻找关注范围之外的内容，检索与AI筛选按已有配置调用。"));
-    const projects=group('projects',uiText('项目拆解设置'),uiText('自定义你想从项目中学习的内容。'));
+    const projects=group('projects',uiText('见微设置'),uiText('自定义你想从项目中学习的内容。'));
     const x=group('x',uiText("X账号与搜索"),uiText("使用自己的账号或已配置渠道；搜索与发现共用每日推荐上限。"));
     const updates=group('updates',uiText("版本与更新"),uiText("社区版通过 Obsidian 的官方渠道更新。"));
     const claudian=group('claudian',uiText("Claudian 接续"),uiText("Claudian 更新后，在这里重新验证接续接口。"));
@@ -1289,7 +1288,7 @@ class WorkbenchSettings extends PluginSettingTab {
     new Setting(daily).setName(uiText("同步后自动生成 AI 精选")).setDesc(uiText("默认关闭。开启且配置轻处理模型后，每次同步按每日上限处理；相同批次复用，失败或结果未知不会重发。")).addToggle(input => { input.toggleEl.setAttribute('aria-label', uiText("同步后自动生成 AI 精选")); input.setValue(draft.autoDailyAi).onChange(value => { draft.autoDailyAi = value; }); });
 
     new Setting(exploration).setName(uiText('每日自动远眺')).setDesc(uiText('Obsidian 运行时查当天，缺额用公开来源补齐。')).addToggle(input=>input.setValue(draft.autoExplore).onChange(value=>{draft.autoExplore=value;}));
-    new Setting(projects).setName(uiText('自动生成项目拆解')).setDesc(uiText('Obsidian 运行时每天生成一份。模型调用由你的接口计费。')).addToggle(input=>input.setValue(draft.projectAuto).onChange(value=>{draft.projectAuto=value;}));
+    new Setting(projects).setName(uiText('自动生成见微报告')).setDesc(uiText('Obsidian 运行时每天生成一份。模型调用由你的接口计费。')).addToggle(input=>input.setValue(draft.projectAuto).onChange(value=>{draft.projectAuto=value;}));
     new Setting(projects).setName(uiText('想看哪些项目')).setDesc(uiText('可填写你要学习的主题、应用场景和作品类型。')).addTextArea(input=>{
       input.inputEl.maxLength=1400;input.inputEl.setAttribute('aria-label',uiText('想看哪些项目'));input.setValue(draft.projectInterests).onChange(value=>{draft.projectInterests=value;});
     });

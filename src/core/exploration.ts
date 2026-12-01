@@ -99,7 +99,7 @@ function recentChoices(state:Index, now:Date) {
 }
 export interface ExplorationOptions { provider: typeof explorationProviders[number]; queries: string[]; goals: string; model: string; endpoint: string; maxItems?: number; sections?: DiscoveryTopic[]; xGroups?:XGroup[]; xFill?:boolean; dailyLanguage?: 'zh' | 'en' }
 export interface ExplorationRecommendation { candidate: ExplorationCandidate; entry: ExplorationEntry; run: ExplorationRun }
-export interface ExplorationDay {date:string;status:ExplorationRun['status'];count:number;target?:number;savedCount?:number;error?:string;path?:string;supplementPaths?:string[];legacyX?:boolean;legacyXPath?:string;warnings:string[];summary?:string;unranked?:{title:string;url:string}[]}
+export interface ExplorationDay {date:string;status:ExplorationRun['status'];count:number;target?:number;savedCount?:number;error?:string;path?:string;supplementPaths?:string[];legacyRunPath?:string;legacyX?:boolean;legacyXPath?:string;warnings:string[];summary?:string;unranked?:{title:string;url:string}[]}
 export interface ExplorationArchive {recommendations:ExplorationRecommendation[];days:ExplorationDay[]}
 
 function legacyExplorationMessages(run: ExplorationRun): ChatMessage[] {
@@ -310,6 +310,12 @@ export class ExplorationLibrary {
   }
   private async commit(state: Index, expected: string | null) { await this.files.write(`${this.root}/_工作台/探索/state.json`, JSON.stringify(indexSchema.parse(state), null, 2), expected); }
   async runs() { return (await this.load()).state.runs; }
+  restoreSaved() {
+    return this.serial(async()=>{
+      if(this.pending)await this.finish();
+      return (await this.recoverDurable()).state.runs;
+    });
+  }
   async excludedIds(knownUrls: string[] = []): Promise<Set<string>> {
     const { state } = await this.load(), excluded = new Set(state.dismissed);
     for (const run of [...state.runs, ...state.recoveries, ...state.supplements]) if (run.date >= beijingDate(new Date(this.now().getTime() - 30 * 86400_000))) run.selected.forEach(id => excluded.add(id));
@@ -338,6 +344,7 @@ export class ExplorationLibrary {
       const daily=run.promptVersion==='exploration-9', display=(daily&&run.status==='completed'?run:additions[0])??run;
       const savedCount = (daily?run.selected.length:0) + additions.reduce((sum, value) => sum + value.selected.length, 0);
       return { date:run.date,status:display.status,count:visibleCounts.get(run.date)??0,error:run.error,path:display.path,
+        ...(display!==run&&run.path?{legacyRunPath:run.path}:{}),
         ...(display.promptVersion === 'exploration-9' ? { target:display.maxItems,savedCount,supplementPaths:additions.flatMap(value=>value.path&&value!==display?[value.path]:[]) } : {}),
         ...(display.status==='failed'&&run.search?{unranked:run.search.candidates.filter(c=>!state.dismissed.includes(c.id)&&hasExplorationEvidence(c)).slice(0,run.maxItems??3).map(({title,url})=>({title,url}))}:{}),
         warnings:[...new Set([...(run.search?.warnings??[]),...additions.flatMap(value=>value.search?.warnings??[])])],summary:explorationRunSummary(display,language,display.promptVersion==='exploration-9'?savedCount:run.selected.length) };
@@ -482,7 +489,7 @@ export class ExplorationLibrary {
     run.status = 'completed';
   }
 
-  async supplementDaily(search: () => Promise<ExplorationSearchResult>, knownUrls: string[], language: 'en' | 'zh', automatic: boolean, options?:PublicGoal) {
+  async supplementDaily(search: () => Promise<ExplorationSearchResult | ExplorationSearchResult[]>, knownUrls: string[], language: 'en' | 'zh', automatic: boolean, options?:PublicGoal) {
     const urls = knownUrls.slice();
     return this.serial(async () => {
       if (this.pending) return this.finish();
@@ -499,13 +506,18 @@ export class ExplorationLibrary {
       const last = Math.max(this.lastPublicAttempt, ...additions.map(run => Date.parse(run.createdAt)));
       if (now.getTime() - last < (automatic ? 3_600_000 : 30_000)) return;
       this.lastPublicAttempt = now.getTime();
-      const supply = searchResultSchema.parse(await search());
+      const found=await search();
+      const pages=(Array.isArray(found)?found:[found]).map(page=>searchResultSchema.parse(page));
       const {ids:excluded,urls:recentUrls}=recentChoices(saved.state,now);
       for (const entry of original.entries) if (entry.label === 'BLOCK') excluded.add(entry.id);
-      supply.candidates = eligibleDailyCandidates(supply.candidates, [...urls,...recentUrls], excluded, date);
-      const entries = dailyEntries(supply.candidates, [], undefined, goal.sections, language);
-      const ids = selectDailyDiscovery(supply.candidates, entries, date, goal.maxItems, goal.sections, selected);
+      const candidates=eligibleDailyCandidates(pages.flatMap(page=>page.candidates),[...urls,...recentUrls],excluded,date);
+      const entries = dailyEntries(candidates, [], undefined, goal.sections, language);
+      const ids = selectDailyDiscovery(candidates, entries, date, goal.maxItems, goal.sections, selected);
       if (!ids.length) return;
+      const chosen=new Set(ids);
+      const supply=searchResultSchema.parse({candidates:candidates.filter(item=>chosen.has(item.id)),
+        warnings:[...new Set(pages.flatMap(page=>page.warnings))].slice(0,8),
+        snapshots:pages.flatMap(page=>page.snapshots).slice(0,32),credits:0});
       const createdAt = now.toISOString();
       const record = unfinished ?? runSchema.parse({ id: await hash(`public:${original.id}:${createdAt}`), date, createdAt, supplementOf: original.id,
         provider: 'public', queries: original.queries, goals: original.goals, model: '', endpoint: '', promptVersion: 'exploration-9', status: 'started', maxItems: goal.maxItems, sections: goal.sections });
@@ -513,7 +525,7 @@ export class ExplorationLibrary {
         saved.state.supplements.push(record);
         await this.commit(saved.state, saved.text);
       }
-      this.pending = { ...record, status: 'completed', search: supply, entries, selected: ids };
+      this.pending = { ...record, status: 'completed', search: supply, entries:entries.filter(entry=>chosen.has(entry.id)), selected: ids };
       return this.finish();
     });
   }

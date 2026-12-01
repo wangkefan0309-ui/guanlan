@@ -5,9 +5,10 @@ import { readerWriting } from './reader-writing';
 const digest = z.string().regex(/^[a-f0-9]{64}$/);
 export interface WikiTarget { location: string; basePath: string; external: boolean }
 export type WikiDelivery = Pick<FileStore,'readBinary'|'writeBinary'>;
-type PortableSource = { id:string; version:string; sourceId:string; originalHash:string; referenceHash?:string; textHash?:string; inputCoverage?:string };
-export function portableWikiPaths(item: Pick<PortableSource, 'id' | 'version'>) {
-  const key = digest.parse(item.id).slice(0,20) + '-' + digest.parse(item.version).slice(0,20);
+type PortableSource = { id:string; version:string; sourceId:string; originalHash:string; referenceHash?:string; textHash?:string; inputCoverage?:string; wikiKey?:string };
+export function portableWikiPaths(item: Pick<PortableSource, 'id' | 'version' | 'wikiKey'>) {
+  const sourceKey = item.wikiKey ? '-'+z.string().regex(/^[a-f0-9]{12}$/).parse(item.wikiKey) : '';
+  const key = digest.parse(item.id).slice(0,20) + '-' + digest.parse(item.version).slice(0,20) + sourceKey;
   return { raw: `RAW/${key}.json`, reader: `wiki/readings/${key}.md`, agent: `sources/${key}-agent.json` };
 }
 

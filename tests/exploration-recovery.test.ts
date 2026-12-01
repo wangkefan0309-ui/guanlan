@@ -139,8 +139,30 @@ it('以不同事件填满目标，将纯行业发布计入行业，合并引用�
   expect(chosen).not.toContain(candidates[0]!.id);
   const launch=await make('news.example',1,'Company launches new AI product');
   expect(dailyEntries([launch],[],undefined,['ai','industry'],'zh')[0]?.section).toBe('industry');
+  const responses=JSON.stringify({items:[{id:launch.id,section:'ai',score:99,label:'PASS',reason:'这个新产品当前有人关注'}]});
+  expect(dailyEntries([launch],[launch],responses,['ai','industry'],'zh')[0]?.section).toBe('industry');
+  expect(dailyEntries([launch],[launch],responses,['ai'],'zh')[0]?.section).toBeUndefined();
   const picks=[candidates[0]!,await make('x.com',1),await make('other.example',1)];
   picks[1]!.contentLinks=[{url:picks[0]!.url,kind:'article',label:'原文'}];
   picks[2]!.contentLinks=[{url:picks[0]!.url,kind:'article',label:'原文'}];
   expect(selectDailyDiscovery(picks,dailyEntries(picks,[],undefined,['ai'],'zh'),'2026-10-19',11,['ai'])).toHaveLength(1);
+});
+
+it('补齐前筛去每页已经收录的材料，后面的可用候选不会被截掉', async () => {
+  const files=new Files();
+  await failedReceipt(files);
+  const library=new ExplorationLibrary(files,root,()=>now), known:string[]=[];
+  const pages=await Promise.all(Array.from({length:3},async(_,page)=>{
+    const candidates=await Promise.all(Array.from({length:96},async(_,index)=>{
+      const source='site'+(index%5)+'.example', url='https://'+source+'/'+page+'/'+index;
+      if(index<32)known.push(url);
+      const excerpt='文章用实际做法、可以复查的过程和例子解释开放工具怎样用。'.repeat(3);
+      return {id:await hash(url),title:'软件使用案例 '+page+'-'+index,source,url,excerpt,evidence:[excerpt],query:'公开站点',
+        dateKind:'unknown' as const,topicHint:'applied-tech' as const,coverage:'search-excerpt' as const};
+    }));
+    return {candidates,warnings:[],snapshots:[],credits:0};
+  }));
+  const result=await library.supplementDaily(async()=>pages,known,'zh',false,{maxItems:11,sections:['applied-tech']});
+  expect(result?.selected).toHaveLength(11);
+  expect(result?.search?.candidates.every(candidate=>!known.includes(candidate.url))).toBe(true);
 });

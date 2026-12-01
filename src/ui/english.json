@@ -788,7 +788,8 @@
   "打开原文 ↗": "Open original ↗",
   "今日栏目": "Today sections",
   "资料库栏目": "Library sections",
-  "项目拆解": "Project breakdown",
+  "见微": "Project Lens",
+  "每天拆解一个近期受关注的项目，看它怎么做、生活里怎么用。": "Explore how one recent project works and try a practical way to use it.",
   "每天看一个近期受关注的项目，了解它怎么做，有什么可以借鉴。": "See how one recently discussed project works and what you can learn from it.",
   "报告日期": "Report date",
   "打开项目 ↗": "Open project ↗",
@@ -859,7 +860,7 @@
   "搜索知识主题、标题或来源": "Search Wiki topics, titles or sources",
   "拾遗设置": "Rediscover settings",
   "来讯设置": "Updates settings",
-  "项目拆解设置": "Project breakdown settings",
+  "见微设置": "Project Lens settings",
   "设置每天补读的数量、题材和轮换方式。": "Choose the daily count, topics and rotation for older unread items.",
   "配置来讯和今日选读里默认看到的订阅材料。": "Choose which items appear in Updates and daily reading.",
   "自定义你想从项目中学习的内容。": "Choose what you want to learn from projects.",
@@ -883,7 +884,7 @@
   "全部关闭时显示所有题材。": "Leave every topic off to include all topics.",
   "每日自动远眺": "Automatic daily discovery",
   "Obsidian 运行时查当天，缺额用公开来源补齐。": "Checks for today's picks while Obsidian is running and looks for more public sources when needed.",
-  "自动生成项目拆解": "Automatic project breakdowns",
+  "自动生成见微报告": "Automatic Project Lens reports",
   "Obsidian 运行时每天生成一份。模型调用由你的接口计费。": "Creates one a day while Obsidian is running. Model calls use your configured provider.",
   "想看哪些项目": "Project interests",
   "可填写你要学习的主题、应用场景和作品类型。": "Enter topics, practical uses or project types you want to learn about.",
@@ -897,5 +898,6 @@
   "1 最高，4 最低，用于来讯和拾遗排序。": "1 is highest and 4 lowest. Applies to source-based ordering.",
   "使用默认": "Use default",
   "按关键词略过 {0} 项": "Skipped {0} by keyword",
-  "显示 {0} 个来源的 {1} 项内容，每个来源先展示最多 {2} 项": "{1} items from {0} sources, showing up to {2} per source"
+  "显示 {0} 个来源的 {1} 项内容，每个来源先展示最多 {2} 项": "{1} items from {0} sources, showing up to {2} per source",
+  "打开升级前的推荐笔记": "Open the recommendations saved before upgrading"
 }

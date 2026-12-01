@@ -151,6 +151,17 @@ it.each(['vault','external'] as const)('配置 %s 知识库，核验当前字幕
   expect(topicNote).toContain(reader.split('/').at(-1));
   const other=await wikiTarget(vaultPath,'.obsidian','New Wiki',corpus);
   expect((await pipeline.prepare(item,other)).wikiLocation).toBe(target.location);
+  const externalCopy=new DirectoryStore(path.join(sandbox,'copy'));
+  const second=new ReadingLibrary(externalCopy,'Library');
+  const copy=await second.import({ title:'中文字幕', identity:'fixture:portable', source:'测试', topic:'cognition', kind:'markdown',
+    capturedAt:'2026-12-01T12:00:00Z', coverage:'partial', body:text, original:{extension:'srt',base64:Buffer.from(text).toString('base64')} });
+  const secondPipeline=new KnowledgePipeline(externalCopy,second.root,undefined,{taskFiles:vault,taskNamespace:'Guanlan-external',
+    archivePath:logical=>path.join(sandbox,'copy',logical),language:()=> 'zh'});
+  const alternative=await secondPipeline.prepare(copy,target);
+  expect(alternative.id).toBe(receipt.id);
+  expect(alternative.version).toBe(receipt.version);
+  expect(alternative.taskPath).not.toBe(receipt.taskPath);
+  expect(portableWikiPaths(alternative).reader).not.toBe(reader);
   await expect(wikiTarget(vaultPath,'.obsidian','Library/Shared',corpus)).rejects.toThrow();
   await expect(wikiTarget(vaultPath,'.obsidian','../Outside',corpus)).rejects.toThrow();
   await fs.rename(target.basePath,target.basePath+'-moved');
