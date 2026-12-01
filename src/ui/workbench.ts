@@ -6,6 +6,7 @@ import type { HistoryArchive, HistoryOptions } from '../core/history';
 import type { SourceCategory } from '../core/categories';
 import type { ExplorationRecommendation,ExplorationArchive } from '../core/exploration';
 import type { DiscoveryTopic } from '../core/discovery-topics';
+import type { ProjectReportRun } from '../core/project-report';
 import type { KnowledgeMode, KnowledgeStatus } from '../core/knowledge';
 import type { CollectionScope, SubscriptionsView } from '../core/subscriptions';
 
@@ -50,6 +51,7 @@ export interface WorkbenchHost {
   reviewActionLabel?: string;
   explorationSummary?: string;
   explorationActionLabel?: string;
+  explorationPendingSave?: boolean;
   explorationLimit?: number;
   autoExplorationEnabled?: boolean;
   enableDailyRecommendations?(): Promise<string>;
@@ -61,6 +63,11 @@ export interface WorkbenchHost {
   recoverExploration?(): Promise<string>;
   collectExploration?(item: ExplorationRecommendation): Promise<string>;
   dismissExploration?(id: string): Promise<void>;
+  projectConfigured?: boolean;
+  projectIssue?: string;
+  projectPendingSave?: boolean;
+  readProjectReport?(library: ReadingLibrary, date: string): Promise<ProjectReportRun | undefined>;
+  generateProject?(): Promise<string>;
 }
 export function currentCategory(item: ReadingItem, sources: WorkbenchHost['sources'], categories: SourceCategory[]): { id: string; name: string } {
   const source = sources.find(source => item.sourceId ? source.registry_id === item.sourceId : source.display_name === item.source || source.original_name === item.source);

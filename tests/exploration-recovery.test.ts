@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { ExplorationLibrary } from '../src/core/exploration';
+import type { ExplorationCandidate, ExplorationOptions } from '../src/core/exploration';
+import { dailyDiscoveryTopics, type DiscoveryTopic } from '../src/core/discovery-topics';
 import { hash, type FileStore } from '../src/core/model';
 
 const root = '09_测试', now = new Date('2026-10-19T04:00:00Z'), statePath = `${root}/_工作台/探索/state.json`;
@@ -53,4 +55,51 @@ describe('首次模型回答的本地重校验', () => {
     expect(result.status).toBe('completed'); expect(result.model).toBe('original-model'); expect(await restarted.recommendations()).toHaveLength(3);
     expect(await files.read(source.journalPath)).toBe(source.journal); expect(JSON.parse((await files.read(statePath))!).runs).toEqual([source.original]);
   });
+});
+
+it('远眺以外部原文补齐固定目标，保存首批并且不重送模型', async () => {
+  const files = new Files();
+  let time = new Date(now);
+  const library = new ExplorationLibrary(files, root, () => time);
+  const candidate = async (url: string, title: string, topicHint: DiscoveryTopic): Promise<ExplorationCandidate> => ({
+    url, id: await hash(url), title, topicHint, source: new URL(url).hostname, date: now.toISOString(), dateKind: 'published',
+    excerpt: '来源摘要具体说明了做法、背景、案例与适用场景。'.repeat(3), evidence: ['来源摘要具体说明了做法和背景。'], query: '公众题材', coverage: 'search-excerpt',
+  });
+  const first = await Promise.all([
+    candidate('https://www.bbc.co.uk/news/stories/used?at_medium=RSS', '旧订阅同一篇', 'business'),
+    candidate('https://examples.org/blocked', '模型已排除的内容', 'youth'),
+    candidate('https://examples.org/new', '人工智能调查', 'ai'),
+    candidate('https://subscribed.example.org/post/1', '订阅导入内容', 'cognition'),
+    candidate('https://x.com/maker/status/123', '独立思考如何练习', 'cognition'),
+  ]);
+  first[3]!.origin = 'subscription';
+  const paid = { searches: 0, answers: 0 };
+  const options: ExplorationOptions = { provider: 'public', queries: ['AI'], goals: '兴趣', model: 'model', endpoint: 'https://example.org', maxItems: 12, sections: [...dailyDiscoveryTopics], dailyLanguage: 'zh' };
+  const supply = (candidates: ExplorationCandidate[]) => ({ candidates, snapshots: [], warnings: [], credits: 0 });
+  const knownUrls = ['https://www.bbc.com/news/stories/used?utm_source=subscription'];
+  await library.run(options, async () => { paid.searches++; return supply(first); }, async () => {
+    paid.answers++;
+    return { content: JSON.stringify({ items: [{ id: first[1]!.id, section: 'youth', label: 'BLOCK', score: 20, reason: '内容是促销。' },
+      { id: first[2]!.id, section: 'ai', label: 'PASS', score: 31, reason: '含可供参考的例子。', novelty: null }] }) };
+  }, knownUrls);
+  expect((await library.archive()).days[0]).toMatchObject({ count: 2, savedCount: 2, target: 12, summary: expect.stringContaining('还差 10 条') });
+  const old = await library.runs();
+  const originalNote = await files.read(old[0]!.path!);
+  time = new Date(time.getTime() + 3_600_000);
+  const additional = await Promise.all(Array.from({ length: 25 }, (_, index) =>
+    candidate(`https://feed${index % 5}.example${index % 5}.com/post/${index}`, '具体且各不相同的外部内容 ' + index, dailyDiscoveryTopics[index % dailyDiscoveryTopics.length]!)));
+  const publicSearch = async () => supply([...first, ...additional]);
+  files.fail = '/探索推荐/';
+  await expect(library.supplementDaily(publicSearch, knownUrls, 'zh', true)).rejects.toThrow('保存失败');
+  files.fail = '';
+  const reopened = new ExplorationLibrary(files, root, () => time);
+  await reopened.supplementDaily(async () => { throw new Error('只恢复已取到的公开结果'); }, knownUrls, 'zh', true);
+  const archive = await reopened.archive();
+  expect(archive.days[0]).toMatchObject({ count: 12, savedCount: 12, target: 12 });
+  expect(new Set(archive.recommendations.map(item => new URL(item.candidate.url).hostname)).size).toBeGreaterThan(3);
+  expect(archive.recommendations.filter(item => item.entry.section === 'industry')).toHaveLength(1);
+  expect(archive.recommendations.every(item => ![first[0]!.id, first[1]!.id, first[3]!.id].includes(item.candidate.id))).toBe(true);
+  expect(await files.read(old[0]!.path!)).toBe(originalNote);
+  expect(await reopened.runs()).toEqual(old);
+  expect(paid).toEqual({ searches: 1, answers: 1 });
 });

@@ -1,4 +1,5 @@
-import { uiText } from '../ui/i18n';
+import { readerLanguage, uiText } from '../ui/i18n';
+import { readerWriting } from '../core/reader-writing';
 import type { App } from 'obsidian';
 import { knowledgePending, type KnowledgeMode, type KnowledgePipeline, type KnowledgeReceipt } from '../core/knowledge';
 import type { ReadingItem } from '../core/model';
@@ -311,7 +312,10 @@ export class ClaudianBridge {
     // Intent is durable before the native send. Unknown admission is never retried.
     receipt=wikiFollowup?await pipeline.markWikiSubmitted(item):await pipeline.markSubmitted(item,queuedOnly);
     const input = sendController(true);
-    if(!view.appendToActiveInput(wikiFollowup?this.directWikiPrompt(receipt,true):receipt.recovery?`这是用户明确选择的跨会话恢复。读取 [[${receipt.taskPath}]] 中的指定材料身份，核对 ${receipt.sourceId} 最新同 run 的来源档案、Wiki 和讨论回执，恢复已有讨论上下文并简短告知当前阶段。只读这些指定文件，不修改任何业务文件或事件，不重新摄入、新建 run、编译或归纳；不访问其他 Vault、Rocker、Inbox、fanOS或个人记忆。等待用户下一条讨论或具体写入指令。`:this.prompt(receipt)))throw new Error(uiText("Claudian 未接收接续指令；提交结果待核对，不自动重发"));
+    const message = wikiFollowup ? this.directWikiPrompt(receipt,true) : receipt.recovery
+      ? `这是用户明确选择的跨会话恢复。读取 [[${receipt.taskPath}]] 中的指定材料身份，核对 ${receipt.sourceId} 最新同 run 的来源档案、Wiki 和讨论回执，恢复已有讨论上下文并简短告知当前阶段。只读这些指定文件，不修改任何业务文件或事件，不重新摄入、新建 run、编译或归纳；不访问其他 Vault、Rocker、Inbox、fanOS或个人记忆。等待用户下一条讨论或具体写入指令。`
+      : this.prompt(receipt);
+    if (!view.appendToActiveInput(message + '\n\n' + readerWriting(readerLanguage()))) throw new Error(uiText("Claudian 未接收接续指令；提交结果待核对，不自动重发"));
     void Promise.resolve(input.sendMessage()).catch(()=>{});
     return receipt.wikiSubmittedAt?uiText("已交给 Claudian 直接归纳 Wiki，无需讨论；完成状态以实际文件和回执为准"):uiText("任务已交到 Claudian；加工进度以 RAW 回执为准，可在此继续讨论");
   }

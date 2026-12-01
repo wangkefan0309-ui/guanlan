@@ -19,15 +19,17 @@ status版本来自进程实际加载的package信息，插件版本另从当前�
 
 ## 探索检索与页面证据
 
+开发候选提供两个需要 Bearer 的发现入口。`GET /v1/exploration/public-reading` 从固定公开更新地址取候选，复用 RSS/Atom 校验，返回抓取时点的出处、原文地址与摘要。它独立于订阅和材料账本。`POST /v1/projects/discover` 接收 `{x?: [{repository,post,date,likes,reposts,observedAt}], exclude?: string[]}`，回传最多六个带 GitHub 项目统计和 README 摘录的候选。GitHub 固定 API 提供仓库信息和 README。报告生成、当日选入数量、历史去重与报告保存都在插件侧完成。
+
 历史精选在插件本地处理，不增加HTTP路由、服务环境变量或feed字段。订阅补收负责取得遗漏内容，历史精选只引用当前阅读库中已经保存的材料，二者范围不同。外部接入仍先通过既有导入/feed保存材料，后续在工作台打开“历史精选”。
 
-公开技术检索对多板块中文清单采用按天轮换的单方向词，回执保留实际query和改写说明。候选契约可带`origin: subscription`，仅表示插件从当前阅读库实际保存的近期未读正文补充；仍进入同一评分日批次。没有新增删除共享材料的HTTP路由，本地回收站由ReadingLibrary管理。
+公开技术检索对多板块中文清单采用按天轮换的单方向词，回执保留实际 query 和改写说明。候选契约继续兼容历史记录中的 `origin: subscription`。新版远眺明确排除这一来源及已收录链接。没有新增删除共享材料的 HTTP 路由，本地回收站由 ReadingLibrary 管理。
 
 探索卡片已读使用本地`ReadingLibrary.updateManyProgress(ids, 'done'): Promise<number>`，按规范化链接匹配活动材料并保留各版本位置；不新增HTTP阅读状态接口。目标库在操作开始时捕获，未保存草稿先阻止修改，返回0表示原材料已不存在。外部推荐须先收录，回收站材料不提供快捷入口，推荐原回执不重写。
 
 v0.17.0候选可包含可选 `linkedEvidence: {url, excerpt}`（摘选40～1600字符）。`/v1/exploration/evidence`对X帖文只补读实际contentLinks里的文章/项目，每帖一条、每批最多三条；保留原帖id/url/日期/excerpt/coverage和附件，外链独立存对应HTML原件与编号证据，不读取视频内容或扩展X线程。补读失败只加覆盖说明。原帖只有元数据但外链补读成功时可进入模型评价，不能把外链文字当作视频文字稿。
 
-`POST /v1/exploration/search`同样需要Bearer，严格输入`{provider:"public"|"tavily",queries:["1～2个检索方向"],key?:""}`；每项2～240字符。public固定HN/GitHub，Tavily缺Key报错，固定basic/auto_parameters=false、最多两次请求。返回`{candidates,warnings,snapshots,credits,modelUsage?,xUsage?,freeXUsage?}`；共享结果契约至多24候选、14份有界原件，public/Tavily自身仍至多十二候选。搜索Key不写回响应或原件，接口不改变订阅配置/材料账本。
+`POST /v1/exploration/search`同样需要Bearer，严格输入`{provider:"public"|"tavily",queries:["1～2个检索方向"],key?:""}`；每项2～240字符。public固定HN/GitHub，Tavily缺Key报错，固定basic/auto_parameters=false、最多两次请求。返回`{candidates,warnings,snapshots,credits,modelUsage?,xUsage?,freeXUsage?}`。共享结果契约至多 96 个候选、32 份有界原件。HN/GitHub 和 Tavily 此路由各最多十二个候选。搜索 Key 不写回响应或原件，接口不改变订阅配置与材料账本。
 
 `POST /v1/exploration/evidence`严格输入`{candidates:[...探索候选契约]}`，最多24项、跨实际query轮流读取至多六个公网实页；返回同一结果契约，其中credits=0，无模型调用。保留HTML原件、内容摘选/真实元数据日期；实际页面中的节目链接可增加候选，并用`evidenceUrl`记录讨论出处，不把节目介绍当转写。未取得原页时保留原覆盖与警告，DNS私网、非标准端口和逐跳重定向受原网页抓取保护。探索模式使用已有代理时仍固定公网目标IP。
 

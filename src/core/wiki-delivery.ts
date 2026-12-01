@@ -2,6 +2,7 @@ import { z } from 'zod';
 import type { KnowledgeReceipt } from './knowledge';
 import type { FileStore } from './model';
 import { hash } from './model';
+import { readerWriting } from './reader-writing';
 
 export const outputPaths = (receipt:Pick<KnowledgeReceipt,'id'|'version'>) => {
   const key = receipt.id.slice(0,20) + '-' + receipt.version.slice(0,20);
@@ -12,6 +13,7 @@ export function deliveryBrief(receipt:KnowledgeReceipt, language:'en'|'zh') {
   return [
     '## Reader edition and Wiki integration',
     'Write the reader edition in ' + (language==='en'?'English.':'Chinese.') + ' Save it to ' + paths.reader + '. Lead with the most consequential idea in the author’s own terms. Reconstruct how the author gets there, using concrete cases, numbers, contrasts or timestamps from this material. Preserve a distinctive detail worth returning to. When a section is an excerpt, give the actual scope in one sentence. Use headings that say something about this source. Keep the length proportional to the source. A brief source can be one or two paragraphs. State each inference once. Put a scope limit beside the claim it qualifies. Use a separate limitations section only when the material needs one.',
+    readerWriting(language) + ' Apply this style to the discussion draft and any passages written for the reader on Wiki topic pages.',
     'Write an independent agent dossier to ' + paths.agent + '. Each claim must have a short verbatim source quotation and an exact heading, timestamp or the opening words of the paragraph as its searchable anchor. Store coverage and unresolved questions in the dossier. Keep repetitive verification language out of the reader edition.',
     'Consult the Wiki index, then only the relevant existing topic pages. Integrate a specific new claim, qualification, or contradiction and link back to the source and the reader edition. If a topic is genuinely new, create one page and link it from the index. Preserve user edits. Update the index and the existing run log. For a source that corroborates a known claim, record what it corroborates.',
     'Dossier JSON shape: ' + JSON.stringify({schema:1,sourceId:receipt.sourceId,runId:'<current run>',id:receipt.id,version:receipt.version,sourceHash:receipt.originalHash,readerPath:paths.reader,readerHash:'<SHA-256 of reader file bytes>',coverage:receipt.inputCoverage??'partial',unresolved:[],evidence:[{anchor:'<source location>',quote:'<literal excerpt>',claim:'<supported claim>'}],topics:[{path:'08_LLM Wiki/wiki/<topic>.md',change:'<specific change or corroboration>'}]}),

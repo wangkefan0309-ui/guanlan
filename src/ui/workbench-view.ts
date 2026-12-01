@@ -6,6 +6,7 @@ import { makeDailyPlan, itemKey, beijingDate } from '../core/daily';
 import { defaultCategories } from '../core/categories';
 import { sourcePriorities, updateSourceId } from '../core/updates';
 import { discoveryTopics, topicName } from '../core/discovery-topics';
+import { repositoryUrl, type ProjectReportRun } from '../core/project-report';
 import { knowledgePending, type KnowledgeStatus } from '../core/knowledge';
 import type { ExplorationRecommendation,ExplorationDay } from '../core/exploration';
 import { discoveryCoverageLabel } from '../core/exploration-scoring';
@@ -17,7 +18,7 @@ import {capturePosition} from './view-position';
 import type { HistoryArchive } from '../core/history';
 import { WORKBENCH_NAME } from './workbench-brand';
 
-type Page = 'updates' | 'explore' | 'history' | 'library' | 'knowledge' | 'sources';
+type Page = 'updates' | 'explore' | 'history' | 'projects' | 'library' | 'knowledge' | 'sources';
 type ReadingFilter = 'all' | 'unread' | 'reading' | 'later' | 'done' | 'trash';
 type UpdateFilter = 'all' | 'today' | 'videos';
 const libraryPageSize=25;
@@ -25,6 +26,7 @@ const pages: [Page, string, string][] = [
   ['updates', '来讯', '订阅更新按日期汇集，只看所选日期发布的内容。'],
   ['explore', '远眺', '探索推荐，看看关注范围之外还有哪些内容值得读。'],
   ['history', '拾遗', '每天精选历史未读材料，接着读完曾经收藏的内容。'],
+  ['projects', '项目拆解', '每天看一个近期受关注的项目，了解它怎么做，有什么可以借鉴。'],
   ['library', '藏卷', '找到保存过的文章、视频、文字稿和文件，接着上次读。'],
   ['knowledge', '续思', '继续材料讨论，查看 Wiki 归纳与知识处理进度。'],
   ['sources', '信源', '管理订阅与分类，查看关注来源和实际采集结果。'],
@@ -69,6 +71,10 @@ export class Workbench {
   private followingToday = true;
   private explorationDate=beijingDate();
   private followingExploreToday=true;
+  private projectDate = beijingDate();
+  private followingProjectToday = true;
+  private projectRun?: ProjectReportRun;
+  private projectReadIssue = '';
   private updateCalendar:CalendarState={open:false,month:''};
   private explorationCalendar:CalendarState={open:false,month:''};
   private archiveQuery = '';
@@ -140,6 +146,7 @@ export class Workbench {
       this.pointerHeld = false;
       this.deferredRefresh = false;
       this.historyDate = this.updateDate = this.explorationDate = beijingDate();
+      this.projectDate = beijingDate(); this.followingProjectToday = true; this.projectRun = undefined; this.projectReadIssue = '';
       this.followingHistoryToday = this.followingToday = this.followingExploreToday = true;
       this.updateCalendar = { open: false, month: '' };
       this.explorationCalendar = { open: false, month: '' };
@@ -166,6 +173,7 @@ export class Workbench {
     const historyOptions = structuredClone(this.host.historyOptions ?? {});
     if (this.followingToday) this.updateDate = beijingDate();
     if(this.followingExploreToday)this.explorationDate=beijingDate();
+    if (this.followingProjectToday) this.projectDate = beijingDate();
     try {
       const items = publicationItems(await library.list(),this.host.sources);
       const trash = await library.listTrash?.() ?? [];
@@ -185,8 +193,14 @@ export class Workbench {
         if (warning) throw new Error(uiText("探索记录暂不可读，历史精选暂缓生成，请恢复记录后重试"));
         historyArchive = await this.host.readHistoryHighlights?.(library, exploration.filter(item => item.run.date === beijingDate()).map(item => item.candidate.url), historyOptions) ?? historyArchive;
       } catch (error) { historyWarning = this.error(error); if (this.renderedLibrary === library) historyArchive = { ...this.historyArchive, date: beijingDate() }; }
+      let projectRun: ProjectReportRun | undefined, projectReadIssue = '';
+      if (this.page === 'projects') {
+        try { projectRun = await this.host.readProjectReport?.(library, this.projectDate); }
+        catch (error) { projectReadIssue = this.error(error); }
+      }
       if (this.disposed || generation !== this.generation || library !== this.host.library) return;
       this.renderedLibrary = library;
+      if (this.page === 'projects') { this.projectRun = projectRun; this.projectReadIssue = projectReadIssue; }
       this.historyArchive = historyArchive; this.historyWarning = historyWarning;
       if (this.followingHistoryToday) this.historyDate = historyArchive.date;
       this.items = items; this.trash = trash; this.latestVersions = new Map(items.map(item => [item.id, item.version])); this.knowledge = knowledge; this.conflicts = conflicts; this.dailyPlan = plan; this.exploration = exploration;this.explorationDays=explorationDays;this.readWarning=warning;
@@ -216,7 +230,8 @@ export class Workbench {
       batch: [...this.batchIds], batchMode: this.batchMode, confirmingTrash: this.confirmingTrash, knowledge: [...this.knowledge], conflicts: this.conflicts, plan: { ...this.dailyPlan, picks }, exploration, explorationDays:this.explorationDays,readWarning:this.readWarning, historyArchive:this.historyArchive,historyDate:this.historyDate,historyWarning:this.historyWarning,
       sources: this.host.sources, categories: this.host.categories, message: this.message, error: this.messageError, busy: this.busy,
       claudian: this.host.claudianReason, configuration: this.host.configurationIssue, sync: this.host.syncSummary, subscriptions: this.host.subscriptionSummary,
-      explore: this.host.explorationSummary, autoExplore: this.host.autoExplorationEnabled, exploreLimit: this.host.explorationLimit, exploreTopics: this.host.explorationTopics, x: this.host.xSummary, guide: this.host.guideConfigured, review: this.host.reviewActionLabel, exploreAction: this.host.explorationActionLabel });
+      explore: this.host.explorationSummary, autoExplore: this.host.autoExplorationEnabled, exploreLimit: this.host.explorationLimit, exploreTopics: this.host.explorationTopics, x: this.host.xSummary, guide: this.host.guideConfigured, review: this.host.reviewActionLabel, exploreAction: this.host.explorationActionLabel,
+      project: this.page === 'projects' ? [this.projectDate, this.projectRun, this.projectReadIssue, this.host.projectConfigured, this.host.projectIssue, this.host.projectPendingSave] : undefined });
   }
 
   private operation(label: string, work: () => Promise<unknown>, success = '', cls = 'sw-button') {
@@ -257,7 +272,9 @@ export class Workbench {
     if(page==='updates'){this.updateDate=beijingDate();this.followingToday=true;this.updateFilter='all';this.expandedSources.clear();this.updateCalendar={open:false,month:beijingDate().slice(0,7)};}
     if(page==='explore'){this.explorationDate=beijingDate();this.followingExploreToday=true;this.explorationSection='';this.explorationCalendar={open:false,month:beijingDate().slice(0,7)};}
     if(page==='history'){this.historyDate=this.historyArchive.date;this.followingHistoryToday=true;}
+    if (page === 'projects') { this.projectDate = beijingDate(); this.followingProjectToday = true; this.projectReadIssue = ''; }
     this.renderedSnapshot = ''; this.render(); this.root.scrollTop = 0;
+    if (page === 'projects') void this.refresh();
   }
   private render(snapshot?: string) {
     if (this.disposed || this.renderedLibrary !== this.host.library) return;
@@ -273,19 +290,21 @@ export class Workbench {
     frame.append(nav);
     nav.append(el('div', 'sw-brand', uiText(WORKBENCH_NAME)));
     const latest = latestItems(this.items), updates = updatesForDay(this.items, this.host.sources,this.updateDate);
-    const counts: Record<Page, number> = { updates: new Set(updates.map(item=>updateSourceId(item,this.host.sources))).size, explore: this.exploration.filter(item=>item.run.date===this.explorationDate).length, history: this.historyItems(this.historyArchive.date).length, library: latest.length, knowledge: this.knowledge.size, sources: this.host.sources.length };
+    const counts: Record<Exclude<Page,'projects'>, number> = { updates: new Set(updates.map(item=>updateSourceId(item,this.host.sources))).size, explore: this.exploration.filter(item=>item.run.date===this.explorationDate).length, history: this.historyItems(this.historyArchive.date).length, library: latest.length, knowledge: this.knowledge.size, sources: this.host.sources.length };
     const subnav=el('nav','sw-subnav');
     const section=this.page==='sources'?'sources':['library','knowledge'].includes(this.page)?'library':'updates';
+    subnav.setAttribute('aria-label', section === 'library' ? uiText('资料库栏目') : uiText('今日栏目'));
     for(const [id,label] of [['updates','今日'],['sources','信源'],['library','资料库']] as const){
       const primary=button(uiText(label),()=>this.go(id),'sw-nav-button'+(section===id?' is-active':''));
       primary.dataset.focusKey='nav:'+id;if(section===id)primary.setAttribute('aria-current','page');nav.append(primary);
     }
     for (const [page, label, description] of pages) {
-      if(section==='sources'?page!=='sources':section==='library'?!['library','knowledge'].includes(page):!['updates','explore','history'].includes(page))continue;
+      if(section==='sources'?page!=='sources':section==='library'?!['library','knowledge'].includes(page):!['updates','explore','history','projects'].includes(page))continue;
       const node = button('', () => this.go(page), `sw-nav-button ${this.page === page ? 'is-active' : ''}`);
       node.dataset.focusKey=(page===section?'section:':'nav:')+page;
       node.title=uiText(description);
-      node.append(el('span', '', uiText(label)), el('span', 'sw-count', String(counts[page])));
+      node.append(el('span', '', uiText(label)));
+      if (page !== 'projects') node.append(el('span', 'sw-count', String(counts[page])));
       if (this.page === page) node.setAttribute('aria-current', 'page'); subnav.append(node);
     }
     const bottom = el('div', 'sw-nav-bottom'); nav.append(bottom);
@@ -307,7 +326,7 @@ export class Workbench {
       if (this.host.checkUpdates) actions.append(this.operation(uiText("检查并同步"), () => this.host.checkUpdates!()));
       if (this.host.addSource) actions.append(button(uiText("添加来源"), () => this.host.addSource!(), 'sw-button sw-primary'));
       if (this.host.configureSubscriptions) actions.append(button(uiText("管理订阅与分类"), () => this.host.configureSubscriptions!()));
-    } else {
+    } else if (this.page !== 'projects') {
       const menu = disclosure(uiText("添加材料"), 'sw-add-menu');
       menu.append(this.operation(uiText("添加链接"), () => this.importResult('link')), this.operation(uiText("导入文件"), () => this.importResult('file')));
       actions.append(menu);
@@ -346,6 +365,7 @@ export class Workbench {
     }
     if (this.page === 'sources') this.renderSources(main);
     else if (this.page === 'explore') this.renderExploration(main);
+    else if (this.page === 'projects') this.renderProject(main);
     else { if (this.page === 'history') this.renderHistory(main); this.renderReading(main); }
     this.root.replaceChildren(frame);restorePosition();
     const detail = this.root.querySelector('.sw-detail'); if (detail) detail.scrollTop = detailScroll;
@@ -627,9 +647,10 @@ export class Workbench {
       return;
     }
     if (item.position) detail.append(el('p', 'sw-last-position', uiText("上次读到 · {0}", item.position)));
-    if (video && item.url) detail.append(button(uiText("打开原视频 ↗"), () => this.host.openOriginal(item.url!), 'sw-button sw-primary sw-full'));
-    else detail.append(this.operation(uiText("打开正文笔记 ↗"), () => this.host.openFile(item.path), '', 'sw-button sw-primary sw-full'));
-    if(!video&&isVideoMaterial(item)&&item.url)detail.append(button(uiText("观看原视频 ↗"),()=>this.host.openOriginal(item.url!),'sw-button sw-full'));
+    if (item.url) {
+      const url = item.url;
+      detail.append(button(isVideoMaterial(item) ? uiText("打开原视频 ↗") : uiText("打开原文 ↗"), () => this.host.openOriginal(url), 'sw-button sw-primary sw-full'));
+    } else detail.append(this.operation(uiText("打开正文笔记 ↗"), () => this.host.openFile(item.path), '', 'sw-button sw-primary sw-full'));
     const reading = el('section', 'sw-detail-section'); reading.append(el('h3', '', uiText("阅读进度")));
     const draft = this.drafts.get(draftKey), progress = select(uiText("阅读状态"), Object.entries(progressLabels), draft?.progress ?? item.progress);
     const position = el('input', 'sw-input'); position.placeholder = uiText("读到哪个标题、段落或页码"); position.setAttribute('aria-label', uiText("阅读位置")); position.maxLength = 1000; position.value = draft?.position ?? item.position;
@@ -668,8 +689,7 @@ export class Workbench {
       detail.append(section);
     }
     const provenance = this.details(uiText("原文、原件与覆盖说明"), `source:${draftKey}`);
-    if (item.url) provenance.append(button(video ? uiText("查看原视频 ↗") : uiText("查看原文 ↗"), () => this.host.openOriginal(item.url!), 'sw-button sw-full'));
-    if (video) provenance.append(this.operation(uiText("打开链接笔记 ↗"), () => this.host.openFile(item.path), '', 'sw-button sw-full'));
+    if (item.url) provenance.append(this.operation(video ? uiText("打开链接笔记 ↗") : uiText("打开正文笔记 ↗"), () => this.host.openFile(item.path), '', 'sw-button sw-full'));
     if (item.originalPath) provenance.append(this.operation(uiText("打开来源原件"), () => this.host.openFile(item.originalPath!), '', 'sw-button sw-full'));
     if (video && item.url && this.host.collectTranscript) provenance.append(this.operation(uiText("取得视频文字稿"), () => this.host.collectTranscript!(item.url!, item.topic, library), '', 'sw-button sw-full'));
     const review = this.dailyPlan.picks.find(p => itemKey(p.item) === key)?.review;
@@ -729,6 +749,67 @@ export class Workbench {
     if (!this.host.sources.length) main.append(el('p', 'sw-empty', uiText("还没有关注来源。添加公众号或其他 RSS/Atom、YouTube 频道主页或 B站 UP 主页即可开始。")));
   }
 
+  private renderProject(main: HTMLElement) {
+    const today = beijingDate();
+    const isToday = this.projectDate === today;
+    const dateBar = el('div', 'sw-project-date');
+    const label = el('label', '', uiText('报告日期'));
+    const input = el('input', 'sw-input');
+    input.type = 'date'; input.max = today; input.value = this.projectDate;
+    input.dataset.focusKey = 'project:date';
+    input.addEventListener('change', () => {
+      if (!validDay(input.value) || input.value > today) { input.value = this.projectDate; return; }
+      this.projectDate = input.value;
+      this.followingProjectToday = this.projectDate === today;
+      this.projectReadIssue = '';
+      this.render();
+      void this.refresh();
+    });
+    label.append(input); dateBar.append(label);
+    if (!isToday) dateBar.append(button(uiText('回到今天'), () => this.go('projects')));
+    main.append(dateBar);
+    const run = this.projectRun?.date === this.projectDate ? this.projectRun : undefined;
+    const report = run?.report;
+    if (report) {
+      const evidence = report.evidence, article = el('article', 'sw-exploration-card sw-project-report');
+      const number = new Intl.NumberFormat(readerLanguage());
+      const dates = new Intl.DateTimeFormat(readerLanguage(), { dateStyle: 'medium', timeZone: 'Asia/Shanghai' });
+      const actions = el('div', 'sw-card-actions');
+      actions.append(button(uiText('打开项目 ↗'), () => this.host.openOriginal(repositoryUrl(evidence.repository)), 'sw-button sw-primary'));
+      if (evidence.x) actions.append(button(uiText('查看 X 上的讨论 ↗'), () => this.host.openOriginal(evidence.x!.post)));
+      article.append(el('h2', '', evidence.repository), el('p', 'sw-project-intro', report.explanation), actions);
+      const sections: [string, string][] = [
+        ['它怎么做', report.howItWorks], ['生活中怎么用', report.dailyUse], ['做项目可以学什么', report.projectLesson], ['试用前要知道', report.caveat],
+      ];
+      for (const [heading, body] of sections) {
+        const section = el('section', 'sw-project-section');
+        section.append(el('h3', '', uiText(heading)), el('p', '', body));
+        article.append(section);
+      }
+      const evidenceDetails = this.details(uiText('原文依据与近期关注'), 'project-evidence:' + this.projectDate);
+      evidenceDetails.append(el('p', 'sw-muted', uiText('GitHub 累计 {0} 星标 · {1} 观测 · {2} 创建', number.format(evidence.stars), dates.format(new Date(evidence.observedAt)), dates.format(new Date(evidence.createdAt)))));
+      if (evidence.x) evidenceDetails.append(el('p', 'sw-muted', uiText('X 单帖 · {0} 赞 · {1} 转发 · {2} 观测', number.format(evidence.x.likes), number.format(evidence.x.reposts), dates.format(new Date(evidence.x.observedAt)))));
+      evidenceDetails.append(el('blockquote', '', report.quote));
+      article.append(evidenceDetails);
+      main.append(article);
+      return;
+    }
+    const status = el('section', 'sw-daily-summary');
+    const issue = this.projectReadIssue || run?.error || (isToday ? this.host.projectIssue : '');
+    status.append(el('strong', '', run?.status === 'started' ? uiText('项目报告请求结果尚未确认。') : uiText('这一天没有已保存的项目报告。')));
+    if (issue) status.append(el('p', 'sw-gap', issue));
+    if (isToday && this.host.generateProject && !this.projectReadIssue && run?.status !== 'failed') {
+      if (this.host.projectConfigured || this.host.projectPendingSave || run) {
+        const text = this.host.projectPendingSave ? uiText('重试保存报告') : run ? uiText('检查已保存结果') : uiText('生成今日拆解');
+        status.append(this.operation(text, () => this.host.generateProject!(), '', 'sw-button sw-primary'));
+      } else {
+        status.append(el('p', 'sw-muted', uiText('生成项目报告需连接材料服务和模型。')),
+          button(uiText('检查连接与设置'), () => this.host.configure('connection')));
+      }
+    }
+    main.append(status);
+  }
+
   private renderExploration(main: HTMLElement) {
     const today=beijingDate(),dated=this.exploration.filter(item=>item.run.date===this.explorationDate),day=this.explorationDays.find(day=>day.date===this.explorationDate);
     const dates=[...new Set([today,...this.explorationDays.map(day=>day.date),...this.exploration.map(item=>item.run.date)])].filter(validDay).filter(date=>date<=today).sort().reverse(),min=dates.at(-1)??today;
@@ -737,20 +818,33 @@ export class Workbench {
     bar.append(title,dateCalendar({date:this.explorationDate,today,min,label:uiText("推荐日期"),state:this.explorationCalendar,counts:new Map(dates.map(date=>[date,this.exploration.filter(item=>item.run.date===date).length])),choose}));datesPanel.append(bar);
     const dateActions=el('div','sw-date-links'),previous=button(uiText("前一天"),()=>choose(shiftDay(this.explorationDate,-1))),next=button(uiText("后一天"),()=>choose(shiftDay(this.explorationDate,1)));previous.disabled=this.explorationDate<=min;next.disabled=this.explorationDate>=today;dateActions.append(previous,next);if(this.explorationDate!==today)dateActions.append(button(uiText("回到今天"),()=>choose(today),'sw-button sw-primary'));datesPanel.append(dateActions);main.append(datesPanel);
     const summary = el('section', 'sw-daily-summary');
-    const stateLabel=this.readWarning?uiText("暂时无法核对推荐记录"):day?.status==='failed'?uiText("这一天的探索未完成"):day?.status==='started'?uiText("这一天已有探索请求，结果尚未确认"):day?.status==='completed'?uiText("这一天的探索已完成 · {0} 项推荐", dated.length):uiText("这一天尚未生成推荐");
-    summary.append(el('strong', '',stateLabel),el('p','sw-muted',this.explorationDate===today?uiText("每天目标 1–{0} 条。综合网页、可选 X 和近期未读订阅一起筛选；缺额时显示具体原因。", this.host.explorationLimit ?? 3):uiText("历史推荐保留在这一天；新的发现会归到今天。")));
-    if (day?.summary) summary.append(el('p', 'sw-muted', day.summary));
+    const needsPublic = !!(day?.target && day.status === 'completed' && day.savedCount! < day.target);
+    const stateLabel = this.readWarning ? uiText("暂时无法核对推荐记录") : day?.target && day.summary ? day.summary
+      : day?.legacyX ? uiText('旧版 X 精选 · {0} 条', dated.length)
+      : day?.status==='failed'?uiText("这一天的探索未完成"):day?.status==='started'?uiText("这一天已有探索请求，结果尚未确认"):day?.status==='completed'?uiText("这一天的探索已完成 · {0} 项推荐", dated.length):uiText("这一天尚未生成推荐");
+    summary.append(el('strong', '', stateLabel));
+    if (this.explorationDate === today && !day?.target) summary.append(el('p', 'sw-muted', uiText('今天的远眺目标为 {0} 条，取材于公开网站。', this.host.explorationLimit ?? 12)));
+    if (day?.summary && day.summary !== stateLabel) summary.append(el('p', 'sw-muted', day.summary));
     if (this.host.autoExplorationEnabled === false) {
       summary.append(el('p', 'sw-gap', uiText("每日自动推荐尚未开启；同步订阅不会自动生成探索推荐。")));
       if (this.host.enableDailyRecommendations) summary.append(this.operation(uiText('开启每日推荐'), () => this.host.enableDailyRecommendations!()));
     } else if (this.host.autoExplorationEnabled) summary.append(el('p', 'sw-muted', uiText("每日自动推荐已开启 · Obsidian 运行时检查，恢复后补查当天")));
     if(day?.unranked?.length){const saved=this.details(uiText('本批已抓取的候选，模型尚未评分'), 'discovery-unranked');for(const item of day.unranked)saved.append(button(item.title,()=>this.host.openOriginal(item.url)));summary.append(saved);}
     if(day?.error)summary.append(el('p','sw-gap',day.error));if(day?.warnings.length){const warnings=this.details(uiText("本次检索的 {0} 条说明", day.warnings.length),`explore-warnings:${this.explorationDate}`);for(const warning of day.warnings)warnings.append(el('p','sw-muted',warning));summary.append(warnings);}
-    if(this.explorationDate===today&&this.host.explorationSummary)summary.append(el('p','sw-muted',this.host.explorationSummary));
-    if(day?.path)summary.append(this.operation(uiText("打开这一天的推荐笔记"),()=>this.host.openFile(day.path!)));
-    const retry=this.host.explorationActionLabel?.startsWith('重试保存');
+    if(this.explorationDate===today&&this.host.explorationSummary&&this.host.explorationSummary!==day?.summary)summary.append(el('p','sw-muted',this.host.explorationSummary));
+    if (day?.path || day?.legacyXPath || day?.supplementPaths?.length) {
+      const notes = this.details(uiText('推荐笔记'), 'discovery-notes:' + this.explorationDate);
+      if (day.path) notes.append(this.operation(uiText('打开这一天的推荐笔记'), () => this.host.openFile(day.path!)));
+      if (day.legacyXPath) notes.append(this.operation(uiText('打开旧版 X 精选笔记'), () => this.host.openFile(day.legacyXPath!)));
+      for (const [index, path] of (day.supplementPaths ?? []).entries()) notes.append(this.operation(uiText('打开补充推荐笔记 {0}', index + 1), () => this.host.openFile(path)));
+      summary.append(notes);
+    }
+    const retry=this.host.explorationPendingSave;
     if (this.explorationDate === today && day?.status === 'failed' && day.error === '探索预览评价缺少实际内容入口' && this.host.recoverExploration) summary.append(this.operation(uiText("重新校验首次结果（不调用模型）"), () => this.host.recoverExploration!()));
-    if (this.host.exploreNow&&this.explorationDate===today&&(!day||day.status==='started'||retry)){const action=this.operation(retry?this.host.explorationActionLabel!:day?.status==='started'?uiText("检查已保存结果"):uiText("发现新内容"), () => this.host.exploreNow!(), '', 'sw-button sw-primary');if(!day&&!retry&&this.host.guideConfigured===false){action.disabled=true;action.title=uiText("请先配置探索使用的模型连接");summary.append(el('p','sw-muted',uiText("探索模型尚未配置，请在兴趣与发现设置中完成连接。")));}summary.append(action);}
+    if (this.host.exploreNow && this.explorationDate === today && (!day || day.legacyX || day.status === 'started' || retry || needsPublic)) {
+      const text = retry ? this.host.explorationActionLabel ?? uiText('重试保存探索结果') : needsPublic ? uiText('补齐今日推荐') : day?.status === 'started' && !day.legacyX ? uiText('检查已保存结果') : uiText('发现新内容');
+      summary.append(this.operation(text, () => this.host.exploreNow!(), '', 'sw-button sw-primary'));
+    }
     summary.append(button(uiText("调整兴趣与发现设置"), () => this.host.configure('exploration')));
     if (this.host.xSummary) summary.append(el('p', 'sw-x-budget', this.host.xSummary)); main.append(summary);
     const configured = this.host.explorationTopics ?? discoveryTopics.map(topic => topic.id), shown = discoveryTopics.filter(topic => configured.includes(topic.id) || dated.some(item => item.entry.section === topic.id));
@@ -768,7 +862,8 @@ export class Workbench {
     const library = this.host.library, url = canonicalIdentity(candidate.url);
     const saved = this.items.slice().reverse().find(value => canonicalIdentity(value.url ?? value.identity) === url);
     if (candidate.origin === 'subscription') card.append(el('p', 'sw-chip', uiText("来自近期未读订阅")));
-    card.append(el('div', 'sw-card-meta', `${uiText(topicName(entry.section))} · ${candidate.source} · ${run.date}`), el('h2', '', candidate.title), el('p', 'sw-exploration-reason', entry.reason));
+    const sourceText = entry.fromSource ? ' · ' + uiText('来源摘录') : '';
+    card.append(el('div', 'sw-card-meta', `${uiText(topicName(entry.section))} · ${candidate.source} · ${run.date}${sourceText}`), el('h2', '', candidate.title), el('p', 'sw-exploration-reason', entry.reason));
     const dates={published:uiText("原内容发布日期"),submitted:uiText("社区提交日期"),updated:uiText("仓库更新日期"),unknown:uiText("原内容发布日期未知")};card.append(el('p','sw-exploration-date',`${dates[candidate.dateKind]}${candidate.date?` · ${candidate.date}`:''}`));
     if (candidate.media) { const seconds = candidate.media.durationSeconds; card.append(el('p', 'sw-muted', uiText("X 视频 · {0} · 尚未取得文字稿", seconds === undefined ? uiText("时长未知") : uiText("{0} 分 {1} 秒", Math.floor(seconds / 60), seconds % 60)))); }
     const controls = el('div', 'sw-card-actions');
@@ -784,7 +879,7 @@ export class Workbench {
     }
     const more = this.details(uiText("推荐依据与更多操作"), `explore:${candidate.id}`);
     const dateLabels = { published: uiText("提供方所标发布日期"), submitted: uiText("社区提交时间"), updated: uiText("仓库更新时间"), unknown: uiText("日期未知") };
-    more.append(el('p', 'sw-muted', `${entry.assessment?uiText("推荐价值"):uiText("历史 AI 评分")} ${entry.score} · ${dateLabels[candidate.dateKind]}${candidate.date ? ` ${candidate.date}` : ''}`));
+    if (!entry.fromSource) more.append(el('p', 'sw-muted', `${entry.assessment||run.promptVersion==='exploration-9'?uiText("推荐价值"):uiText("历史 AI 评分")} ${entry.score} · ${dateLabels[candidate.dateKind]}${candidate.date ? ` ${candidate.date}` : ''}`));
     if(entry.assessment)more.append(el('p','sw-muted',discoveryCoverageLabel(entry.assessment)));
     more.append(el('blockquote', '', candidate.evidence[entry.quoteIndex] ?? ''), el('p', 'sw-gap', uiText("证据缺口 · {0}", entry.uncertainty || uiText("仅检索摘选，尚未阅读全文"))));
     if(candidate.linkedEvidence)more.append(el('p','sw-muted',uiText("已补读外链摘选：{0}；未取得全文或视频文字稿", candidate.linkedEvidence.url)));

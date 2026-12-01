@@ -6,6 +6,8 @@ import type { ChatMessage } from './daily-model';
 import type { ReviewResponse } from './daily';
 import { discoveryTopicIds, discoveryTopicsSchema, topicName, type DiscoveryTopic } from './discovery-topics';
 import { discoveryAssessmentSchema, discoveryScore, discoveryEligible, discoveryCoverageLabel } from './exploration-scoring';
+import { maxDiscoveryCandidates, maxDiscoveryTarget, minDiscoveryTarget } from './discovery-topics';
+import { dailyDiscoveryReview, dailyEntries, discoveryPublisher, eligibleDailyCandidates, hasDailyEvidence, selectDailyDiscovery, type DailyChoice } from './daily-discovery';
 
 export const explorationRequestSchema = z.object({
   provider: z.enum(['public', 'tavily']),
@@ -22,6 +24,7 @@ export const candidateSchema = z.object({
   date: z.string().max(80).optional(), dateKind: z.enum(['published', 'submitted', 'updated', 'unknown']),
   query: z.string().max(512), coverage: z.enum(['search-excerpt','page-excerpt','metadata']),
   origin: z.literal('subscription').optional(),
+  topicHint: z.enum(discoveryTopicIds).optional(),
   evidenceUrl: webUrl.optional(),
   media: z.object({ kind: z.literal('video'), durationSeconds: z.number().int().positive().max(604800).optional() }).strict().optional(),
   contentLinks: z.array(z.object({ url: webUrl, label: z.string().max(80), kind: z.enum(['article', 'video']) }).strict()).max(4).optional(),
@@ -30,9 +33,9 @@ export const candidateSchema = z.object({
 }).strict();
 export type ExplorationCandidate = z.infer<typeof candidateSchema>;
 export const searchResultSchema = z.object({
-  candidates: z.array(candidateSchema).max(24),
+  candidates: z.array(candidateSchema).max(maxDiscoveryCandidates),
   warnings: z.array(z.string().max(500)).max(8),
-  snapshots: z.array(z.object({ source: z.string().max(160), query: z.string().max(240), json: z.string().max(2_000_000) }).strict()).max(14),
+  snapshots: z.array(z.object({ source: z.string().max(160), query: z.string().max(240), json: z.string().max(2_000_000) }).strict()).max(32),
   credits: z.number().nonnegative(),
   modelUsage: z.object({ inputTokens: z.number().int().nonnegative(), outputTokens: z.number().int().nonnegative(), searchRequests: z.number().int().nonnegative() }).optional(),
   xUsage: z.object({ returnedPosts: z.number().int().nonnegative(), chargedUsd: z.number().nonnegative(), month: z.string().regex(/^\d{4}-\d{2}$/), monthlyLimitUsd: z.number().nonnegative(), monthlyAccountedUsd: z.number().nonnegative(), reservedUsd: z.number().nonnegative(), paused: z.boolean(), cached: z.boolean() }).strict().optional(),
@@ -49,34 +52,40 @@ const entrySchema = z.object({
   section: z.enum(discoveryTopicIds).optional(),
   axes:z.object({substance:z.number().int().min(0).max(10),novelty:z.number().int().min(0).max(10),evidence:z.number().int().min(0).max(10),relevance:z.number().int().min(0).max(10),utility:z.number().int().min(0).max(10)}).strict().optional(),
   assessment: discoveryAssessmentSchema.optional(),
+  fromSource: z.literal(true).optional(),
 }).strict();
 export type ExplorationEntry = z.infer<typeof entrySchema>;
 const runSchema = z.object({
   id: z.string().regex(/^[a-f0-9]{64}$/), date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/), createdAt: z.iso.datetime(),
   provider: z.enum(explorationProviders), queries: z.array(z.string().max(240)).max(2),
   goals: z.string().max(2000), model: z.string().max(240), endpoint: z.string().max(4096),
-  promptVersion: z.enum(['exploration-1','exploration-2','exploration-3','exploration-4','exploration-5','exploration-6','exploration-7','exploration-8']), status: z.enum(['started', 'completed', 'failed']),
-  maxItems: z.number().int().min(1).max(12).optional(), sections: discoveryTopicsSchema.optional(), xGroups:profileGroups.optional(), xFill:z.boolean().optional(),
-  search: searchResultSchema.optional(), entries: z.array(entrySchema).max(24).default([]),
-  selected: z.array(z.string().regex(/^[a-f0-9]{64}$/)).max(12).default([]),
+  promptVersion: z.enum(['exploration-1','exploration-2','exploration-3','exploration-4','exploration-5','exploration-6','exploration-7','exploration-8','exploration-9']), status: z.enum(['started', 'completed', 'failed']),
+  maxItems: z.number().int().min(1).max(maxDiscoveryTarget).optional(), sections: discoveryTopicsSchema.optional(), xGroups:profileGroups.optional(), xFill:z.boolean().optional(),
+  search: searchResultSchema.optional(), entries: z.array(entrySchema).max(maxDiscoveryCandidates).default([]),
+  selected: z.array(z.string().regex(/^[a-f0-9]{64}$/)).max(maxDiscoveryTarget).default([]),
   usage: z.object({ inputTokens: z.number().int().nonnegative(), outputTokens: z.number().int().nonnegative() }).optional(),
   rawModel: z.string().max(100_000).optional(), error: z.string().max(500).optional(), path: z.string().optional(), journalHash: z.string().regex(/^[a-f0-9]{64}$/).optional(),
   recoveredFrom: z.string().regex(/^[a-f0-9]{64}$/).optional(),
+  supplementOf: z.string().regex(/^[a-f0-9]{64}$/).optional(),
 }).strict().superRefine((run,ctx) => {
   if (run.status === 'completed' && !run.search) ctx.addIssue({code:'custom',message:'已完成探索缺少检索回执'});
   if (run.selected.length > (run.maxItems ?? 3)) ctx.addIssue({code:'custom',message:'探索推荐超过本批上限'});
+  if (run.promptVersion === 'exploration-9' && (!run.sections || (run.maxItems ?? 0) < minDiscoveryTarget)) ctx.addIssue({code:'custom',message:'远眺缺少每日目标或主题'});
+  if (run.promptVersion !== 'exploration-9' && (run.maxItems ?? 3) > 12) ctx.addIssue({code:'custom',message:'历史批次数量超出原约定'});
+  if (run.supplementOf && (run.promptVersion !== 'exploration-9' || run.provider !== 'public' || run.recoveredFrom)) ctx.addIssue({code:'custom',message:'远眺补充回执无效'});
   if (new Set(run.selected).size !== run.selected.length || new Set(run.entries.map(item=>item.id)).size !== run.entries.length) ctx.addIssue({code:'custom',message:'探索结果标识重复'});
   for (const id of run.selected) {
     const candidate = run.search?.candidates.find(item=>item.id===id); const entry = run.entries.find(item=>item.id===id);
     if (!candidate || !entry || entry.quoteIndex >= candidate.evidence.length) ctx.addIssue({code:'custom',message:'探索推荐缺少真实候选或证据'});
+    else if (run.promptVersion === 'exploration-9' && !hasDailyEvidence(candidate,run.date)) ctx.addIssue({code:'custom',message:'远眺候选不是符合范围的外部原文'});
   }
 });
 export type ExplorationRun = z.infer<typeof runSchema>;
-const indexSchema = z.object({ schema: z.literal(1), runs: z.array(runSchema).max(400), dismissed: z.array(z.string().regex(/^[a-f0-9]{64}$/)).max(1000).default([]), recoveries: z.array(runSchema).max(400).default([]) }).strict();
+const indexSchema = z.object({ schema: z.literal(1), runs: z.array(runSchema).max(400), dismissed: z.array(z.string().regex(/^[a-f0-9]{64}$/)).max(1000).default([]), recoveries: z.array(runSchema).max(400).default([]), supplements: z.array(runSchema).max(2400).default([]) }).strict();
 type Index = z.infer<typeof indexSchema>;
-export interface ExplorationOptions { provider: typeof explorationProviders[number]; queries: string[]; goals: string; model: string; endpoint: string; maxItems?: number; sections?: DiscoveryTopic[]; xGroups?:XGroup[]; xFill?:boolean }
+export interface ExplorationOptions { provider: typeof explorationProviders[number]; queries: string[]; goals: string; model: string; endpoint: string; maxItems?: number; sections?: DiscoveryTopic[]; xGroups?:XGroup[]; xFill?:boolean; dailyLanguage?: 'zh' | 'en' }
 export interface ExplorationRecommendation { candidate: ExplorationCandidate; entry: ExplorationEntry; run: ExplorationRun }
-export interface ExplorationDay {date:string;status:ExplorationRun['status'];count:number;error?:string;path?:string;warnings:string[];summary?:string;unranked?:{title:string;url:string}[]}
+export interface ExplorationDay {date:string;status:ExplorationRun['status'];count:number;target?:number;savedCount?:number;error?:string;path?:string;supplementPaths?:string[];legacyX?:boolean;legacyXPath?:string;warnings:string[];summary?:string;unranked?:{title:string;url:string}[]}
 export interface ExplorationArchive {recommendations:ExplorationRecommendation[];days:ExplorationDay[]}
 
 function legacyExplorationMessages(run: ExplorationRun): ChatMessage[] {
@@ -138,11 +147,16 @@ function meetsReadingThreshold(entry:ExplorationEntry,personal:boolean){
     ((assessment.utility??0)>=6||assessment.novelty>=6)&&entry.score>=55)return true;
   return entry.score>=60&&(!assessment||discoveryEligible(assessment));
 }
-export function explorationRunSummary(run: ExplorationRun, language:'zh'|'en'='zh'): string {
+export function explorationRunSummary(run: ExplorationRun, language:'zh'|'en'='zh', total=run.selected.length): string {
   if(language==='en'&&run.status==='started')return 'Request submitted. Outcome pending. The request will not be repeated.';
   if(language==='en'&&run.status==='failed')return 'Discovery incomplete. Open the batch receipt for details.';
   if (run.status === 'started') return '请求已发出，结果尚未确认；检查已有回执，不重复发送';
   if (run.status === 'failed') return `探索失败：${run.error ?? '请查看本次回执'}`;
+  if (run.promptVersion === 'exploration-9') {
+    const target = run.maxItems!;
+    if (language === 'en') return total < target ? `${total} of ${target} saved. ${target-total} still needed from distinct public sources.` : `Daily target met · ${total} items from public sources.`;
+    return total < target ? `已保存 ${total}/${target} 条，还差 ${target-total} 条。正在等待不同站点提供足够的新内容。` : `已达到每日目标 · ${total} 条外部材料。`;
+  }
   const count = run.search?.candidates.length ?? 0;
   if(!count&&language==='en')return 'No new candidates remained after searching and removing duplicates.';
   if (!count) return '没有可评价的新候选：检索为空，或候选已收录、已推荐、已拒绝';
@@ -211,7 +225,22 @@ function note(run: ExplorationRun): string {
     const plain = (text: string) => text.replace(/[\\`*_[\]<>#]/g, '\\$&');
     return `## ${plain(item.title)}\n\n${entry.section?`板块：${topicName(entry.section)}\n\n`:''}原链接：<${item.url.replace(/>/g,'%3E')}>\n\n${plain(entry.reason)}\n\n${entry.assessment?`推荐价值：${entry.score} · ${discoveryCoverageLabel(entry.assessment)}\n\n`:''}${entry.timeliness?`近期线索：${plain(entry.timeliness)}\n\n`:''}检索证据：${plain(item.evidence[entry.quoteIndex]!)}\n\n${item.evidenceUrl?`证据来源：<${item.evidenceUrl}>\n\n`:''}证据缺口：${plain(entry.uncertainty || '仅检索摘选，尚未阅读全文')}\n`;
   });
-  return `# ${run.date} 探索推荐\n\n基于检索摘选的 AI 评价，尚未核验全文；不是 RAW 登记、Wiki 或 fanOS 晋升。\n\n${run.recoveredFrom ? '本页由首次保存的模型回答重新校验生成，没有新增模型调用；首次失败记录保留。\n\n' : ''}${rows.join('\n')}\n模型：${run.model} · 搜索：${run.provider} · 推荐 ${rows.length} 项\n`;
+  const scope = run.promptVersion === 'exploration-9' ? '各站原文入口和当前可读摘录。' : '基于检索摘选的 AI 评价，尚未核验全文；不是 RAW 登记、Wiki 或 fanOS 晋升。';
+  return `# ${run.date} 探索推荐\n\n${scope}\n\n${run.recoveredFrom ? '本页由首次保存的模型回答重新校验生成，没有新增模型调用；首次失败记录保留。\n\n' : ''}${rows.join('\n')}\n模型：${run.model} · 搜索：${run.provider} · 推荐 ${rows.length} 项\n`;
+}
+
+function compactRun(run: ExplorationRun, journalHash: string): ExplorationRun {
+  const search = run.search && { ...run.search, snapshots: [] };
+  if (search && run.promptVersion === 'exploration-9') {
+    const kept = new Set(run.selected);
+    if (!run.supplementOf) {
+      // Project reports reuse public X leads from the first search without another X request.
+      search.candidates.filter(candidate => discoveryPublisher(candidate.url) === 'x.com').slice(0, 12).forEach(candidate => kept.add(candidate.id));
+    }
+    search.candidates = search.candidates.filter(candidate => kept.has(candidate.id));
+    return runSchema.parse({ ...run, journalHash, rawModel: undefined, search, entries: run.entries.filter(entry => kept.has(entry.id) || entry.label === 'BLOCK') });
+  }
+  return runSchema.parse({ ...run, journalHash, rawModel: undefined, search });
 }
 
 /** One instance per reading root. Paid requests start only after a durable started receipt.
@@ -221,6 +250,7 @@ export class ExplorationLibrary {
   private queue: Promise<unknown> = Promise.resolve();
   private pendingOperations=0;
   private pending?: ExplorationRun;
+  private lastPublicAttempt = -1;
   constructor(private files: FileStore, root: string, private now = () => new Date()) { this.root = readingRoot(root); }
   get pendingSave() { return !!this.pending; }
   get busy(){return this.pendingOperations>0;}
@@ -228,14 +258,21 @@ export class ExplorationLibrary {
   private async load(): Promise<{ state: Index; text: string | null }> {
     const text = await this.files.read(`${this.root}/_工作台/探索/state.json`);
     const state = text === null ? indexSchema.parse({ schema: 1, runs: [] }) : indexSchema.parse(JSON.parse(text));
-    for (const run of [...state.runs, ...state.recoveries]) if (run.path && run.path !== `${this.root}/探索推荐/${run.date}-${run.id}.md`) throw new Error('探索记录路径超出约定目录');
+    for (const run of [...state.runs, ...state.recoveries, ...state.supplements]) if (run.path && run.path !== `${this.root}/探索推荐/${run.date}-${run.id}.md`) throw new Error('探索记录路径超出约定目录');
     const recovered = new Set<string>();
-    if (state.runs.some(run => run.recoveredFrom)) throw new Error('首次探索回执不能冒充重校验回执');
+    if (state.runs.some(run => run.recoveredFrom || run.supplementOf)) throw new Error('首次探索回执不能冒充附加回执');
     for (const recovery of state.recoveries) {
       const original = state.runs.find(run => run.id === recovery.recoveredFrom);
       if (!original || original.status !== 'failed' || original.date !== recovery.date || recovered.has(original.id)) throw new Error('探索重校验来源不匹配或重复');
       for (const key of ['provider','model','endpoint','goals','promptVersion','queries','maxItems','sections','xGroups','xFill'] as const) if (JSON.stringify(original[key]) !== JSON.stringify(recovery[key])) throw new Error('探索重校验配置与首次请求不符');
       recovered.add(original.id);
+    }
+    const totals = new Map(state.runs.filter(run => run.promptVersion === 'exploration-9').map(run => [run.id, { original: run, selected: new Set(run.selected) }]));
+    for (const run of state.supplements) {
+      const batch = totals.get(run.supplementOf ?? '');
+      if (!batch || batch.original.status !== 'completed' || batch.original.date !== run.date || batch.original.maxItems !== run.maxItems || JSON.stringify(batch.original.sections) !== JSON.stringify(run.sections)
+        || run.selected.some(id => batch.selected.has(id)) || batch.selected.size + run.selected.length > run.maxItems!) throw new Error('远眺补充与当天目标不匹配');
+      for (const id of run.selected) batch.selected.add(id);
     }
     return { state, text };
   }
@@ -243,7 +280,7 @@ export class ExplorationLibrary {
   async runs() { return (await this.load()).state.runs; }
   async excludedIds(knownUrls: string[] = []): Promise<Set<string>> {
     const { state } = await this.load(), excluded = new Set(state.dismissed);
-    for (const run of [...state.runs, ...state.recoveries]) if (run.date >= beijingDate(new Date(this.now().getTime() - 30 * 86400_000))) run.selected.forEach(id => excluded.add(id));
+    for (const run of [...state.runs, ...state.recoveries, ...state.supplements]) if (run.date >= beijingDate(new Date(this.now().getTime() - 30 * 86400_000))) run.selected.forEach(id => excluded.add(id));
     for (const url of knownUrls) excluded.add(await hash(canonicalIdentity(url)));
     return excluded;
   }
@@ -252,8 +289,23 @@ export class ExplorationLibrary {
   }
   async archive(language:'zh'|'en'='zh'):Promise<ExplorationArchive>{
     const {state}=await this.load(), effective=state.runs.map(run=>state.recoveries.find(recovery=>recovery.recoveredFrom===run.id)??run);
-    const recommendations=effective.slice().reverse().filter(run=>run.status==='completed').flatMap(run=>run.selected.filter(id=>!state.dismissed.includes(id)).map(id=>({run,candidate:run.search!.candidates.find(item=>item.id===id)!,entry:run.entries.find(item=>item.id===id)!}))).filter(item=>!!item.candidate&&!!item.entry&&currentEvidence(item.candidate,item.run.date));
-    return {recommendations,days:effective.map(run=>({date:run.date,status:run.status,count:recommendations.filter(item=>item.run.id===run.id).length,error:run.error,path:run.path,...(run.status==='failed'&&run.search?{unranked:run.search.candidates.filter(c=>!state.dismissed.includes(c.id)&&hasExplorationEvidence(c)).slice(0,run.maxItems??3).map(({title,url})=>({title,url}))}:{}),warnings:run.search?.warnings??[],summary:explorationRunSummary(run,language)}))};
+    const supplements = new Map<string, ExplorationRun[]>();
+    for (const run of state.supplements.filter(run => run.status === 'completed')) {
+      const group = supplements.get(run.supplementOf!) ?? [];
+      group.push(run); supplements.set(run.supplementOf!, group);
+    }
+    const recommendations=effective.slice().reverse().flatMap(run=>[run,...supplements.get(run.id)??[]]).filter(run=>run.status==='completed').flatMap(run=>run.selected.filter(id=>!state.dismissed.includes(id)).map(id=>({run,candidate:run.search!.candidates.find(item=>item.id===id)!,entry:run.entries.find(item=>item.id===id)!}))).filter(item=>!!item.candidate&&!!item.entry&&(item.run.promptVersion === 'exploration-9' ? hasDailyEvidence(item.candidate,item.run.date) : currentEvidence(item.candidate,item.run.date)));
+    const visibleCounts = new Map<string, number>();
+    for (const { run } of recommendations) visibleCounts.set(run.date, (visibleCounts.get(run.date) ?? 0) + 1);
+    const days = effective.map(run => {
+      const additions = supplements.get(run.id) ?? [];
+      const savedCount = run.selected.length + additions.reduce((sum, value) => sum + value.selected.length, 0);
+      return { date:run.date,status:run.status,count:visibleCounts.get(run.date)??0,error:run.error,path:run.path,
+        ...(run.promptVersion === 'exploration-9' ? { target:run.maxItems,savedCount,supplementPaths:additions.flatMap(value=>value.path?[value.path]:[]) } : {}),
+        ...(run.status==='failed'&&run.search?{unranked:run.search.candidates.filter(c=>!state.dismissed.includes(c.id)&&hasExplorationEvidence(c)).slice(0,run.maxItems??3).map(({title,url})=>({title,url}))}:{}),
+        warnings:[...new Set([...(run.search?.warnings??[]),...additions.flatMap(value=>value.search?.warnings??[])])],summary:explorationRunSummary(run,language,savedCount) };
+    });
+    return {recommendations,days};
   }
   async dismiss(id: string) { return this.serial(async () => { const saved = await this.load(); if (!saved.state.dismissed.includes(id)) { saved.state.dismissed.push(z.string().regex(/^[a-f0-9]{64}$/).parse(id)); saved.state.dismissed = saved.state.dismissed.slice(-1000); await this.commit(saved.state, saved.text); } }); }
   private async finish(): Promise<ExplorationRun> {
@@ -270,17 +322,17 @@ export class ExplorationLibrary {
           // A later read of an already committed run must not invent an unsaved
           // model result merely because the user added note properties/comments.
           const saved = await this.load();
-          const indexed = (run.recoveredFrom ? saved.state.recoveries : saved.state.runs).find(item => item.id === run.id);
-          const committed = runSchema.parse({ ...run, journalHash: await hash(contents), rawModel: undefined, search: { ...run.search!, snapshots: [] } });
+          const indexed = (run.supplementOf ? saved.state.supplements : run.recoveredFrom ? saved.state.recoveries : saved.state.runs).find(item => item.id === run.id);
+          const committed = compactRun(run, await hash(contents));
           if (indexed && JSON.stringify(indexed) === JSON.stringify(committed)) this.pending = undefined;
           throw new Error('探索推荐笔记已修改，原内容已保留');
         }
         await this.files.write(run.path!, body, null);
       }
     }
-    const saved = await this.load(); const collection = run.recoveredFrom ? saved.state.recoveries : saved.state.runs; const index = collection.findIndex(item => item.id === run.id);
+    const saved = await this.load(); const collection = run.supplementOf ? saved.state.supplements : run.recoveredFrom ? saved.state.recoveries : saved.state.runs; const index = collection.findIndex(item => item.id === run.id);
     if (index < 0) throw new Error('探索始发回执缺失，保留待保存结果');
-    collection[index] = { ...run, journalHash: await hash(contents), rawModel: undefined, search: run.search && { ...run.search, snapshots: [] } }; const next=JSON.stringify(indexSchema.parse(saved.state),null,2);if(next!==saved.text)await this.commit(saved.state, saved.text); this.pending = undefined; return run;
+    collection[index] = compactRun(run, await hash(contents)); const next=JSON.stringify(indexSchema.parse(saved.state),null,2);if(next!==saved.text)await this.commit(saved.state, saved.text); this.pending = undefined; return run;
   }
   /** Explicit local repair for the direct-page preview validator bug. No search/model callback exists here. */
   async recoverFirstEvaluation(knownUrls: string[] = []): Promise<ExplorationRun> {
@@ -322,9 +374,9 @@ export class ExplorationLibrary {
       this.pending = recovery; return this.finish();
     });
   }
-  async run(options: ExplorationOptions, search: () => Promise<ExplorationSearchResult>, answer: (messages: ChatMessage[]) => Promise<ReviewResponse>, knownUrls: string[] = []): Promise<ExplorationRun> {
+  async run(options: ExplorationOptions, search: () => Promise<ExplorationSearchResult>, answer: ((messages: ChatMessage[]) => Promise<ReviewResponse>) | undefined, knownUrls: string[] = []): Promise<ExplorationRun> {
     // Capture before queuing: changing settings cannot retarget work already submitted.
-    const captured = structuredClone(options); const urls = knownUrls.slice();
+    const { dailyLanguage, ...captured } = structuredClone(options); const urls = knownUrls.slice();
     return this.serial(async () => {
       if (this.pending) return this.finish();
       const saved = await this.load(); const date = beijingDate(this.now());
@@ -344,20 +396,32 @@ export class ExplorationLibrary {
       if (saved.state.runs.length >= 400) throw new Error('探索回执已达保留上限，请归档后继续');
       const request = explorationRequestSchema.omit({provider:true,key:true}).extend({provider:z.enum(explorationProviders)}).parse({ provider: captured.provider, queries: captured.queries });
       const createdAt = this.now().toISOString();
-      const id = await hash(JSON.stringify({ ...captured, date, promptVersion: 'exploration-8' }));
-      const run = runSchema.parse({ id, date, createdAt, ...captured, provider: request.provider, queries: request.queries, promptVersion: 'exploration-8', status: 'started' });
+      const promptVersion = dailyLanguage ? 'exploration-9' : 'exploration-8';
+      const id = await hash(JSON.stringify({ ...captured, date, promptVersion }));
+      const run = runSchema.parse({ id, date, createdAt, ...captured, provider: request.provider, queries: request.queries, promptVersion, status: 'started' });
       saved.state.runs.push(run); await this.commit(saved.state, saved.text);
       // Failures, including unknown timeout outcomes, consume today's one batch.
       try {
         run.search = searchResultSchema.parse(await search());
         const excluded = new Set(saved.state.dismissed);
-        for (const old of [...saved.state.runs, ...saved.state.recoveries]) if (old.date >= beijingDate(new Date(this.now().getTime()-30*86400_000))) old.selected.forEach(item => excluded.add(item));
+        const recentUrls: string[] = [];
+        for (const old of [...saved.state.runs, ...saved.state.recoveries, ...saved.state.supplements]) {
+          if (old.date < beijingDate(new Date(this.now().getTime()-30*86400_000))) continue;
+          for (const item of old.selected) excluded.add(item);
+          if (dailyLanguage) recentUrls.push(...old.search?.candidates.filter(item => old.selected.includes(item.id)).map(item => item.url) ?? []);
+        }
+        if (dailyLanguage) {
+          await this.evaluateDaily(run, [...urls, ...recentUrls], excluded, dailyLanguage, answer);
+          this.pending = run;
+          return this.finish();
+        }
         for (const url of urls) excluded.add(await hash(canonicalIdentity(url)));
         const seen = new Set<string>();
         run.search.candidates = run.search.candidates.filter(item => { if (excluded.has(item.id) || seen.has(item.id)) return false; seen.add(item.id); return true; });
         const rules=run.search.candidates.flatMap(candidate=>{const entry=prefilterExploration(candidate,run.date);return entry?[entry]:[];});
         const assessable=run.search.candidates.filter(candidate=>!rules.some(entry=>entry.id===candidate.id));run.entries=rules;
         if (assessable.length) {
+          if (!answer) throw new Error('探索模型未配置');
           const response = await answer(explorationMessages({...run,search:{...run.search,candidates:assessable}})); run.rawModel = response.content; run.usage = response.usage;
           run.entries.push(...parseExplorationEntries(response.content, assessable,false,!!run.sections,true));
         }
@@ -365,6 +429,76 @@ export class ExplorationLibrary {
         run.status = 'completed';
       } catch (error) { run.status = 'failed'; run.error = error instanceof Error ? error.message.slice(0,500) : '探索失败'; }
       this.pending = run; return this.finish();
+    });
+  }
+
+  private async evaluateDaily(run: ExplorationRun, urls: string[], excluded: Set<string>, language: 'en' | 'zh', answer?: (messages: ChatMessage[]) => Promise<ReviewResponse>) {
+    const search = run.search!, topics = run.sections!;
+    search.candidates = eligibleDailyCandidates(search.candidates, urls, excluded, run.date);
+    const { messages, sampled } = dailyDiscoveryReview(search.candidates, topics, run.goals, language);
+    if (answer && sampled.length) {
+      try {
+        const response = await answer(messages);
+        run.rawModel = response.content.slice(0, 100_000);
+        run.usage = response.usage;
+        run.entries = dailyEntries(search.candidates, sampled, run.rawModel, topics, language);
+      } catch {
+        search.warnings = [language === 'en' ? 'AI ranking was unavailable. The batch used source excerpts and topic matches.' : '模型筛选未完成，本批用了原站摘录和主题匹配。', ...search.warnings].slice(0, 8);
+      }
+    }
+    if (!run.entries.length) run.entries = dailyEntries(search.candidates, [], undefined, topics, language);
+    run.selected = selectDailyDiscovery(search.candidates, run.entries, run.date, run.maxItems!, topics);
+    run.status = 'completed';
+  }
+
+  async supplementDaily(search: () => Promise<ExplorationSearchResult>, knownUrls: string[], language: 'en' | 'zh', automatic: boolean) {
+    const urls = knownUrls.slice();
+    return this.serial(async () => {
+      if (this.pending) return this.finish();
+      const saved = await this.load(), now = this.now(), date = beijingDate(now);
+      const original = saved.state.runs.find(run => run.date === date);
+      if (!original || original.promptVersion !== 'exploration-9' || original.status !== 'completed') return;
+      const additions = saved.state.supplements.filter(run => run.supplementOf === original.id);
+      const unfinished = additions.find(run => run.status === 'started');
+      if (unfinished) {
+        const json = await this.files.read(`${this.root}/_工作台/探索/${unfinished.id}.json`);
+        if (json !== null) {
+          const run = runSchema.parse(JSON.parse(json));
+          for (const key of ['id', 'date', 'createdAt', 'supplementOf', 'provider', 'maxItems', 'sections'] as const) {
+            if (JSON.stringify(run[key]) !== JSON.stringify(unfinished[key])) throw new Error('远眺补充回执与保存的请求不符');
+          }
+          if (run.status !== 'completed') throw new Error('远眺补充回执尚无结果');
+          this.pending = run;
+          return this.finish();
+        }
+      }
+      const selected: DailyChoice[] = [original, ...additions].flatMap(run => run.selected.map(id => ({ candidate: run.search!.candidates.find(candidate => candidate.id === id)!, entry: run.entries.find(entry => entry.id === id)! })));
+      if (selected.length >= original.maxItems!) return;
+      const last = Math.max(this.lastPublicAttempt, Date.parse(original.createdAt), ...additions.map(run => Date.parse(run.createdAt)));
+      if (now.getTime() - last < (automatic ? 3_600_000 : 30_000)) return;
+      this.lastPublicAttempt = now.getTime();
+      const supply = searchResultSchema.parse(await search());
+      const excluded = new Set(saved.state.dismissed);
+      const recent = beijingDate(new Date(now.getTime() - 30 * 86_400_000));
+      for (const old of [...saved.state.runs, ...saved.state.recoveries, ...saved.state.supplements]) {
+        if (old.date < recent) continue;
+        for (const id of old.selected) excluded.add(id);
+        urls.push(...old.search?.candidates.filter(candidate => old.selected.includes(candidate.id)).map(candidate => candidate.url) ?? []);
+      }
+      for (const entry of original.entries) if (entry.label === 'BLOCK') excluded.add(entry.id);
+      supply.candidates = eligibleDailyCandidates(supply.candidates, urls, excluded, date);
+      const entries = dailyEntries(supply.candidates, [], undefined, original.sections!, language);
+      const ids = selectDailyDiscovery(supply.candidates, entries, date, original.maxItems!, original.sections!, selected);
+      if (!ids.length) return;
+      const createdAt = now.toISOString();
+      const record = unfinished ?? runSchema.parse({ id: await hash(`public:${original.id}:${createdAt}`), date, createdAt, supplementOf: original.id,
+        provider: 'public', queries: original.queries, goals: original.goals, model: '', endpoint: '', promptVersion: 'exploration-9', status: 'started', maxItems: original.maxItems, sections: original.sections });
+      if (!unfinished) {
+        saved.state.supplements.push(record);
+        await this.commit(saved.state, saved.text);
+      }
+      this.pending = { ...record, status: 'completed', search: supply, entries, selected: ids };
+      return this.finish();
     });
   }
 }

@@ -3,9 +3,9 @@ import { z } from 'zod';
 import { readingRoot, webUrl } from './model';
 import { dailyOptionsSchema, defaultLearningGoals } from './daily-model';
 import { explorationProviders } from './exploration';
-import { discoveryTopicIds, discoveryTopicsSchema, type DiscoveryTopic } from './discovery-topics';
+import { dailyDiscoveryTopics, defaultDiscoveryTarget, discoveryTopicsSchema, legacyDiscoveryTopics, maxDiscoveryTarget, minDiscoveryTarget, type DiscoveryTopic } from './discovery-topics';
 
-const baseSettingsDefaults = { directory: '09_信息源', serviceUrl: 'http://127.0.0.1:27183', serviceToken: '', guideUrl: 'https://api.deepseek.com', guideModel: 'deepseek-flash', guideKey: '', dailyBudget: 50, dailyMaxItems: 3, learningGoals: defaultLearningGoals, dailyAiLimit: 1, autoDailyAi: false, autoSync: true, syncIntervalMinutes: 5, autoExplore: false, searchProvider: 'deepseek-web' as typeof explorationProviders[number], searchKey: '', searchQueries: '国内热点 国际热点 商业 投资 财经\n生活 认知 年轻人成长 科技 AI', explorationGoals: '关注国内外热点、商业、投资财经、生活、认知成长、科技与AI；优先近期值得阅读或观看的文章、完整播客和长视频，也关注X的有实质内容的热门帖。保留年轻人成长与AI时代机会，说明为什么值得关注及证据缺口。热点需区分原始报道、观点和传言；不把流量视为质量，不提供投资买卖建议。', discoveryTopics: [...discoveryTopicIds] as DiscoveryTopic[], explorationMaxItems: 3, xEnabled: true, xProvider: 'free' as 'free' | 'socialdata', socialDataKey: '' };
+const baseSettingsDefaults = { directory: '09_信息源', serviceUrl: 'http://127.0.0.1:27183', serviceToken: '', guideUrl: 'https://api.deepseek.com', guideModel: 'deepseek-flash', guideKey: '', dailyBudget: 50, dailyMaxItems: 3, learningGoals: defaultLearningGoals, dailyAiLimit: 1, autoDailyAi: false, autoSync: true, syncIntervalMinutes: 5, autoExplore: false, searchProvider: 'deepseek-web' as typeof explorationProviders[number], searchKey: '', searchQueries: 'AI应用 开源技术 商业案例\n认知与学习 年轻人 职业成长', explorationGoals: '找近期有具体例子、做法或证据的好文章、帖子、播客和视频。关注AI怎么用、怎么学习和思考、年轻人的成长经验、技术与商业案例。行业消息少量精选。', discoveryTopics: [...dailyDiscoveryTopics] as DiscoveryTopic[], explorationMaxItems: defaultDiscoveryTarget, xEnabled: true, xProvider: 'free' as 'free' | 'socialdata', socialDataKey: '' };
 export const settingsDefaults={...baseSettingsDefaults,historyMaxItems:2,initializedDirectories:[] as string[],initializedArchives:[] as string[],directoryApproved:false,archiveDirectory:'', recommendationMode:'mixed' as 'mixed'|'x', xProfile:defaultXProfile, xFill:true, interfaceLanguage:'system' as 'system'|'en'|'zh'};
 export type Settings = typeof settingsDefaults;
 export function apiBase(value: string): string {
@@ -16,8 +16,9 @@ export function apiBase(value: string): string {
 }
 export function parseSettings(input: unknown): Settings {
   const values = z.object({ directory:z.string(),serviceUrl:z.string(),serviceToken:z.string().max(8192),guideUrl:z.string().default(settingsDefaults.guideUrl),guideModel:z.string().trim().max(240).default(settingsDefaults.guideModel),guideKey:z.string().max(8192).default(''),dailyBudget:z.number().int().min(5).max(180).default(50),dailyMaxItems:z.number().int().min(1).max(5).default(3),learningGoals:z.string().trim().min(1).max(2000).default(defaultLearningGoals),dailyAiLimit:z.number().int().min(1).max(5).default(1),autoDailyAi:z.boolean().default(false),autoSync:z.boolean().default(true),syncIntervalMinutes:z.number().int().min(1).max(60).default(5) }).parse(input);
-  const exploration = z.object({ autoExplore: z.boolean().default(false), searchProvider: z.enum(explorationProviders).default(settingsDefaults.searchProvider), searchKey: z.string().max(8192).default(''), searchQueries: z.string().trim().min(2).max(500).default(settingsDefaults.searchQueries), explorationGoals: z.string().trim().min(1).max(2000).default(settingsDefaults.explorationGoals), discoveryTopics: discoveryTopicsSchema.default([...discoveryTopicIds]), explorationMaxItems: z.number().int().min(1).max(12).default(3), xEnabled: z.boolean().default(true), xProvider: z.enum(['free', 'socialdata']).default('free'), socialDataKey: z.string().max(8192).default('') }).parse(input);
+  const exploration = z.object({ autoExplore: z.boolean().default(false), searchProvider: z.enum(explorationProviders).default(settingsDefaults.searchProvider), searchKey: z.string().max(8192).default(''), searchQueries: z.string().trim().min(2).max(500).default(settingsDefaults.searchQueries), explorationGoals: z.string().trim().min(1).max(2000).default(settingsDefaults.explorationGoals), discoveryTopics: discoveryTopicsSchema.default([...dailyDiscoveryTopics]), explorationMaxItems: z.number().int().min(minDiscoveryTarget).max(maxDiscoveryTarget).default(defaultDiscoveryTarget), xEnabled: z.boolean().default(true), xProvider: z.enum(['free', 'socialdata']).default('free'), socialDataKey: z.string().max(8192).default('') }).parse(input);
   const queries = exploration.searchQueries.split('\n').map(value => value.trim()).filter(Boolean);
+  if (!exploration.discoveryTopics.some(topic => topic !== 'industry')) throw new Error('请至少保留一个行业动态以外的主题。');
   const storage=z.object({initializedArchives:z.array(z.string().max(2048)).max(200).default([]),archiveDirectory:z.string().trim().max(1024).default(''),interfaceLanguage:z.enum(['system','zh','en']).default('system'),initializedDirectories:z.array(z.string()).max(100).default([]),directoryApproved:z.boolean().default(false)}).parse(input);
   const preferences=z.object({recommendationMode:z.enum(['mixed','x']).default('mixed'),xProfile:z.string().trim().max(1000).default(defaultXProfile),xFill:z.boolean().default(true)}).parse(input);parseXProfile(preferences.xProfile).forEach(profileQuery);
   const history=z.object({historyMaxItems:z.number().int().min(1).max(5).default(2)}).parse(input);
@@ -31,6 +32,8 @@ export function restoreSettings(input: unknown): { settings: Settings; repaired:
   for (const key of Object.keys(settings) as (keyof Settings)[]) {
     const value = (input as Record<string,unknown>)[key];
     if (value === undefined) continue;
+    if (key === 'explorationMaxItems' && typeof value === 'number' && Number.isInteger(value) && value >= 1 && value < minDiscoveryTarget) continue;
+    if (key === 'discoveryTopics' && Array.isArray(value) && value.length === legacyDiscoveryTopics.length && legacyDiscoveryTopics.every(id => value.includes(id))) continue;
     try { Object.assign(settings, { [key]: parseSettings({ ...settings, [key]:value })[key] }); } catch { repaired = true; }
   }
   // A repaired connection/path must not cause writes to a fallback directory.
@@ -39,7 +42,7 @@ export function restoreSettings(input: unknown): { settings: Settings; repaired:
 }
 export function dailyOptions(settings: Settings) { return dailyOptionsSchema.parse({ budgetMinutes: settings.dailyBudget, maxItems: settings.dailyMaxItems, goals: settings.learningGoals }); }
 export function settingsError(error:unknown):string{
- if(error instanceof z.ZodError){const labels:Record<string,string>={directory:'阅读目录',serviceUrl:'材料服务地址',serviceToken:'材料服务令牌',guideUrl:'模型 API 地址',guideModel:'模型名称',guideKey:'模型 Key',dailyBudget:'每日阅读预算',dailyMaxItems:'每日材料上限',dailyAiLimit:'每日 AI 批次上限',syncIntervalMinutes:'自动同步间隔',learningGoals:'学习目标',discoveryTopics:'发现板块',explorationMaxItems:'探索推荐上限',searchKey:'搜索 Key',socialDataKey:'SocialData Key'};return [...new Set(error.issues.map(i=>labels[String(i.path[0])]??'配置内容'))].join('、')+'无效，请按设置项说明填写；配置未保存';}
+ if(error instanceof z.ZodError){const labels:Record<string,string>={directory:'阅读目录',serviceUrl:'材料服务地址',serviceToken:'材料服务令牌',guideUrl:'模型 API 地址',guideModel:'模型名称',guideKey:'模型 Key',dailyBudget:'每日阅读预算',dailyMaxItems:'每日材料上限',dailyAiLimit:'每日 AI 批次上限',syncIntervalMinutes:'自动同步间隔',learningGoals:'学习目标',discoveryTopics:'发现板块',explorationMaxItems:'远眺每日条数',searchKey:'搜索 Key',socialDataKey:'SocialData Key'};return [...new Set(error.issues.map(i=>labels[String(i.path[0])]??'配置内容'))].join('、')+'无效，请按设置项说明填写；配置未保存';}
  return error instanceof Error?error.message:'配置未保存';
 }
 export async function withTimeout<T>(work: Promise<T>, milliseconds: number, message: string): Promise<T> {

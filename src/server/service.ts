@@ -10,6 +10,8 @@ import { fetchPublicHtml } from './public-fetch';
 import { SubscriptionCollector } from './subscriptions';
 import { resolveSource, type DiscoveryDependencies } from './source-discovery';
 import { searchExploration, type SearchTransport } from './exploration-search';
+import { searchPublicReading } from './public-reading';
+import { searchProjects } from './project-discovery';
 import { enrichExploration } from './exploration-evidence';
 import { MaterialLedger, legacyFile } from './material-ledger';
 import packageInfo from '../../package.json';
@@ -82,6 +84,8 @@ export function createSourceServer(options: { directory: string; token: string; 
       return json(response, 200, await youtubeAccess.configure(input, channel));
     }
     if (request.method === 'POST' && url.pathname === '/v1/exploration/search') return json(response, 200, await searchExploration(await readJson(request), options.explorationTransport));
+    if (request.method === 'GET' && url.pathname === '/v1/exploration/public-reading') return json(response, 200, await searchPublicReading());
+    if (request.method === 'POST' && url.pathname === '/v1/projects/discover') return json(response, 200, await searchProjects(await readJson(request), options.explorationTransport));
     if (request.method === 'POST' && url.pathname === '/v1/exploration/evidence') return json(response,200,await enrichExploration(await readJson(request)));
     if (request.method === 'GET' && url.pathname === '/v1/exploration/x/status') return json(response,200,await xDiscovery.status());
     if (request.method === 'POST' && url.pathname === '/v1/exploration/x/search') return json(response,200,await xDiscovery.search(await readJson(request)));

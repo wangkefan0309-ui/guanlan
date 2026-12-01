@@ -1,5 +1,5 @@
 import { configureLanguage, readerLanguage, uiText } from '../ui/i18n';
-import { parseXProfile } from '../core/x-profile';
+import { parseXProfile, profileQuery } from '../core/x-profile';
 import { asList, asText, field } from '../core/structured';
 import { ItemView, Modal, Notice, Plugin, PluginSettingTab, Setting, SuggestModal, TFile, TFolder, requestUrl, normalizePath, addIcon, getLanguage } from 'obsidian';
 import type { App, WorkspaceLeaf } from 'obsidian';
@@ -20,10 +20,10 @@ import { youtubeAccessUpdateSchema, youtubeAccessViewSchema, type YoutubeAccessV
 import { defaultCategories, categoriesSchema, type SourceCategory } from '../core/categories';
 import { makeSourceConfig, resolvedSourceSchema, useConfiguredBilibiliFeed, type ResolvedSource } from '../core/source-management';
 import { ExplorationLibrary, explorationRunSummary, searchResultSchema, type ExplorationRecommendation } from '../core/exploration';
-import { subscriptionDiscoveryCandidates } from '../core/discovery-supply';
+import { ProjectReportLibrary, projectLeads } from '../core/project-report';
 import { deepseekSearchRequest, parseDeepseekSearch } from '../core/deepseek-search';
-import { discoveryGoals, discoveryTopics } from '../core/discovery-topics';
-import { mergeExplorationSearch } from '../core/exploration-merge';
+import { discoveryGoals, discoveryTopics, maxDiscoveryTarget, minDiscoveryTarget } from '../core/discovery-topics';
+import { mergeDailySearch } from '../core/exploration-merge';
 import { socialDataStatusSchema } from '../core/socialdata-contract';
 import { freeXStatusSchema } from '../core/free-x-contract';
 import { KnowledgePipeline, knowledgePending, wikiPath, promotionPath, type KnowledgeMode } from '../core/knowledge';
@@ -176,15 +176,16 @@ export default class SourceWorkbench extends Plugin implements WorkbenchHost {
   private explorationTimer?: number;
   explorationSummary = '';
   xSummary = 'X热门搜索尚未配置';
-  get explorationLimit() { return this.settings.recommendationMode==='x'?parseXProfile(this.settings.xProfile).reduce((s,g)=>s+g.limit,0):this.settings.explorationMaxItems; }
-  get explorationTopics() { return this.settings.recommendationMode==='x'?[...new Set(parseXProfile(this.settings.xProfile).map(g=>g.section))]:this.settings.discoveryTopics; }
-  private explorationFor(root = this.library.root, mode=this.settings.recommendationMode) {
-    const journalRoot=mode==='x'?root+'/X Picks':root;
+  get explorationLimit() { return this.settings.explorationMaxItems; }
+  get explorationTopics() { return this.settings.discoveryTopics; }
+  private explorationFor(root = this.library.root, legacyX = false) {
+    const journalRoot = legacyX ? root + '/X Picks' : root;
     let library = this.explorations.get(journalRoot);
     if (!library) { library = new ExplorationLibrary(this.store(root),journalRoot); this.explorations.set(journalRoot,library); }
     return library;
   }
   get explorationActionLabel() { return this.explorationFor().pendingSave ? uiText("重试保存探索结果") : uiText("发现新内容"); }
+  get explorationPendingSave() { return this.explorationFor().pendingSave; }
   get autoExplorationEnabled() { return this.settings.autoExplore; }
   async enableDailyRecommendations() {
     await this.applySettings({...this.settings,autoExplore:true});
@@ -193,6 +194,15 @@ export default class SourceWorkbench extends Plugin implements WorkbenchHost {
   async readExploration(library: ReadingLibrary) { return (await this.readExplorationArchive(library)).recommendations; }
   async readExplorationArchive(library:ReadingLibrary){
     const archive = await this.explorationFor(library.root).archive(readerLanguage());
+    const legacy = await this.explorationFor(library.root, true).archive(readerLanguage());
+    const legacyDates = new Set<string>();
+    for (const oldDay of legacy.days) {
+      const day = archive.days.find(item => item.date === oldDay.date);
+      if (day) { day.legacyXPath = oldDay.path; continue; }
+      legacyDates.add(oldDay.date);
+      archive.days.push({ ...oldDay, legacyX: true });
+    }
+    archive.recommendations.push(...legacy.recommendations.filter(item => legacyDates.has(item.run.date)));
     const removed = new Set((await library.listTrash()).flatMap(entry => entry.item.url ? [canonicalIdentity(entry.item.url)] : []));
     archive.recommendations = archive.recommendations.filter(item => !removed.has(canonicalIdentity(item.candidate.url)));
     archive.days = archive.days.map(day => ({ ...day, count: archive.recommendations.filter(item => item.run.date === day.date).length }));
@@ -200,7 +210,8 @@ export default class SourceWorkbench extends Plugin implements WorkbenchHost {
   }
   async recoverExploration() {
     this.assertWritable();
-    const reading = this.library, exploration = this.explorationFor(reading.root);
+    const reading = this.library, primary = this.explorationFor(reading.root);
+    const exploration = (await primary.runs()).some(run => run.date === beijingDate()) ? primary : this.explorationFor(reading.root, true);
     const items = [...(await reading.list()).filter(item => item.progress === 'done'), ...(await reading.listTrash()).map(entry => entry.item)];
     const run = await exploration.recoverFirstEvaluation([...items.flatMap(item => item.url ? [item.url] : []), ...await reading.historyUrls()]);
     const message = explorationRunSummary(run,readerLanguage());
@@ -210,32 +221,39 @@ export default class SourceWorkbench extends Plugin implements WorkbenchHost {
   async exploreNow(automatic = false): Promise<string> {
     this.assertWritable();
     const settings = structuredClone(this.settings); const reading = this.library; const exploration = this.explorationFor(reading.root);
-    const historyOptions = structuredClone(this.historyOptions);
-    const groups=settings.recommendationMode==='x'?parseXProfile(settings.xProfile):undefined;
+    const historyOptions = structuredClone(this.historyOptions), language = readerLanguage();
     if (automatic && !settings.autoExplore) return '';
-    const hasReceipt = (await exploration.runs()).some(run=>run.date===beijingDate());
-    if(!hasReceipt&&!exploration.pendingSave&&groups&&(!settings.xEnabled||!settings.serviceToken)) {if(automatic)return '';throw new Error('Connect the X source and material service to run X Picks.');}
-    if (!exploration.pendingSave && !hasReceipt && ((!settings.serviceToken && settings.searchProvider!=='deepseek-web') || !settings.guideKey || !settings.guideModel || !settings.guideUrl || (!groups && settings.searchProvider === 'tavily' && !settings.searchKey))) {
-      const message = !settings.guideKey ? uiText("请配置用于探索筛选的模型 API Key") : !groups && settings.searchProvider === 'tavily' && !settings.searchKey ? uiText("Tavily搜索Key未配置；可选择免Key公开检索") : uiText("请配置材料服务与筛选模型");
+    const original = (await exploration.runs()).find(run => run.date === beijingDate());
+    const hasModel = !!(settings.guideUrl && settings.guideModel && settings.guideKey);
+    const nativeSearch = hasModel && settings.searchProvider === 'deepseek-web' && apiBase(settings.guideUrl) === 'https://api.deepseek.com';
+    if (!exploration.pendingSave && !original && !settings.serviceToken && !nativeSearch) {
+      const message = uiText("请先连接材料服务，远眺需要从公开网站取材。");
       if (automatic) { this.explorationSummary = message; this.refresh(); return message; } throw new Error(message);
     }
-    if (!exploration.pendingSave && !hasReceipt && !groups && settings.searchProvider==='deepseek-web' && apiBase(settings.guideUrl)!=='https://api.deepseek.com') throw new Error(uiText("DeepSeek原生联网需要上方官方DeepSeek模型连接；其他模型可选择公开检索或Tavily"));
-    if (reading === this.library) { this.explorationSummary = uiText("正在检索和筛选新内容…"); this.refresh(); }
-    const materials = hasReceipt ? [] : await reading.list(), trashed = hasReceipt ? [] : await reading.listTrash();
+    const priorDay = original?.promptVersion === 'exploration-9' ? (await exploration.archive(language)).days.find(day => day.date === original.date) : undefined;
+    const needsPublic = !!(settings.serviceToken && priorDay?.status === 'completed' && priorDay.savedCount! < priorDay.target!);
+    if (automatic && original?.status === 'completed' && !needsPublic && !exploration.pendingSave) return '';
+    if (!original && reading === this.library) { this.explorationSummary = uiText("正在检索和筛选新内容…"); this.refresh(); }
+    const materials = !original || needsPublic ? await reading.list() : [];
+    const trashed = !original || needsPublic ? await reading.listTrash() : [];
     // Reserve today's stable history references before a new exploration can select them.
-    if (!hasReceipt) await reading.historyHighlights(historyOptions);
-    const knownUrls = [...materials.filter(item => item.progress === 'done'), ...trashed.map(entry => entry.item)].flatMap(item => item.url ? [item.url] : []);
+    if (!original) await reading.historyHighlights(historyOptions);
+    const knownUrls = [...materials, ...trashed.map(entry => entry.item)].flatMap(item => item.url ? [item.url] : []);
+    if (!original || needsPublic) {
+      knownUrls.push(...this.sources.flatMap(source => Object.keys(source.publicationDates ?? {}).filter(url => webUrl.safeParse(url).success)));
+    }
     knownUrls.push(...await reading.historyUrls());
-    const excluded = hasReceipt ? new Set<string>() : await exploration.excludedIds(knownUrls);
-    const run = await exploration.run({ provider: settings.searchProvider, queries: settings.searchQueries.split('\n'), goals: discoveryGoals(settings.discoveryTopics,`${settings.explorationGoals}\n学习起点：${settings.learningGoals}`), model: settings.guideModel, endpoint: settings.guideUrl, maxItems:groups?groups.reduce((total,g)=>total+g.limit,0):settings.explorationMaxItems, sections:groups?[...new Set(groups.map(g=>g.section))]:settings.discoveryTopics, xGroups:groups, xFill:groups?settings.xFill:undefined },
-      () => this.discoverSearch(settings, materials, excluded),
-      messages => this.answerReview(messages, settings,12000), knownUrls);
-    void this.refreshXStatus(settings);
-    const message = `${run.date} · ${explorationRunSummary(run,readerLanguage())}${run.search?.warnings.length ? ` · ${run.search.warnings[0]}` : ''}`;
+    const run = await exploration.run({ provider: settings.searchProvider, queries: settings.searchQueries.split('\n'), goals: discoveryGoals(settings.discoveryTopics,`${settings.explorationGoals}\n学习起点：${settings.learningGoals}`), model: hasModel ? settings.guideModel : '', endpoint: hasModel ? settings.guideUrl : '', maxItems:settings.explorationMaxItems, sections:settings.discoveryTopics, dailyLanguage:language },
+      () => this.discoverSearch(settings, nativeSearch),
+      hasModel ? messages => this.answerReview(messages, settings, 5500, language) : undefined, knownUrls);
+    if (needsPublic) await exploration.supplementDaily(() => this.publicReading(settings), knownUrls, language, automatic);
+    if (!original) void this.refreshXStatus(settings);
+    const day = (await exploration.archive(language)).days.find(item => item.date === run.date);
+    const message = day?.summary ?? explorationRunSummary(run, language);
     if (reading === this.library) { this.explorationSummary = message; this.refresh(); }
-    const notificationKey = `${reading.root}:${settings.recommendationMode}:${run.date}`;
-    if (automatic && !hasReceipt && reading === this.library && run.status === 'completed' && run.selected.length && !this.notifiedExplorationDays.has(notificationKey)) {
-      this.notifiedExplorationDays.add(notificationKey); new Notice(uiText("今日已准备 {0} 条推荐，可在{1}的“远眺”查看", run.selected.length, uiText(WORKBENCH_NAME)));
+    const notificationKey = `${reading.root}:${run.date}`;
+    if (automatic && reading === this.library && day?.target && day.savedCount === day.target && !this.notifiedExplorationDays.has(notificationKey)) {
+      this.notifiedExplorationDays.add(notificationKey); new Notice(uiText("今日已准备 {0} 条推荐，可在{1}的“远眺”查看", day.savedCount, uiText(WORKBENCH_NAME)));
     }
     return message;
   }
@@ -247,23 +265,28 @@ export default class SourceWorkbench extends Plugin implements WorkbenchHost {
     if(response.text.length>2_000_000)throw new Error(uiText("联网检索回执超过2MB，本批不重发"));
     return this.enrichSearch(await parseDeepseekSearch(response.text,queries,24),settings);
   }
-  async discoverSearch(settings: Settings, materials: ReadingItem[] = [], excluded = new Set<string>()) {
+  private publicReading(settings: Settings) {
+    return withTimeout(this.service('/v1/exploration/public-reading', undefined, settings).then(value => searchResultSchema.parse(value)), 15_000, uiText('公开网站更新暂时无法读取。'));
+  }
+  async discoverSearch(settings: Settings, nativeSearch: boolean) {
     const empty = (warning: string) => searchResultSchema.parse({ candidates: [], snapshots: [], warnings: warning ? [warning] : [], credits: 0 });
     const parseSearchResult = (value: unknown) => searchResultSchema.parse(value);
     const groups=settings.recommendationMode==='x'?parseXProfile(settings.xProfile):undefined;
     const xRequest={topics:groups?[...new Set(groups.map(g=>g.section))]:settings.discoveryTopics,...(groups?{groups}:{})};
-    const web = groups?Promise.resolve(empty('')):settings.searchProvider==='deepseek-web' ? this.searchDeepseek(settings) : this.service('/v1/exploration/search',{provider:settings.searchProvider,queries:settings.searchQueries.split('\n'),key:settings.searchProvider==='tavily'?settings.searchKey:''},settings).then(parseSearchResult);
+    const web = nativeSearch ? this.searchDeepseek(settings)
+      : settings.serviceToken && settings.searchProvider !== 'deepseek-web' && (settings.searchProvider !== 'tavily' || settings.searchKey)
+        ? this.service('/v1/exploration/search',{provider:settings.searchProvider,queries:settings.searchQueries.split('\n'),key:settings.searchProvider==='tavily'?settings.searchKey:''},settings).then(parseSearchResult)
+        : Promise.resolve(empty(''));
     const x = !settings.xEnabled ? Promise.resolve(empty('')) : !settings.serviceToken ? Promise.resolve(empty(uiText("X热门帖未接通：请先连接本机材料服务"))) : settings.xProvider === 'free' ? this.service('/v1/exploration/x/free/search',xRequest,settings).then(parseSearchResult) : !settings.socialDataKey ? Promise.resolve(empty(uiText("SocialData未配置Key，其他发现渠道继续运行"))) : this.service('/v1/exploration/x/search',{key:settings.socialDataKey,...xRequest},settings).then(parseSearchResult);
-    const results=await Promise.allSettled(groups?[web,x]:[
-      withTimeout(web,35_000,uiText('网页渠道本轮超时')),withTimeout(x,35_000,uiText('X 渠道本轮超时'))]);
-    const reason = (error: unknown) => { let message = friendlyError(error); for (const secret of [settings.guideKey, settings.searchKey, settings.serviceToken]) if (secret) message = message.split(secret).join('<REDACTED>'); return message.slice(0, 220); };
-    const first=results[0].status==='fulfilled'?results[0].value:empty(uiText("主要检索渠道未完成：{0}；本日不重发该检索", reason(results[0].reason)));
-    const second=results[1].status==='fulfilled'?results[1].value:empty(uiText("X搜索或回执保存未完成；本日不重发，请查看X连接状态"));
+    const [webResult, xResult, publications] = await Promise.allSettled([
+      withTimeout(web,35_000,uiText('网页渠道本轮超时')),withTimeout(x,settings.xProvider === 'free' ? 205_000 : 100_000,uiText('X 渠道本轮超时')),
+      settings.serviceToken ? this.publicReading(settings) : Promise.resolve(empty(uiText('连接新版材料服务后可读取更多公开网站。'))),
+    ]);
+    const first=webResult.status==='fulfilled'?webResult.value:empty(uiText("网页检索暂时没有返回结果。"));
+    const second=xResult.status==='fulfilled'?xResult.value:empty(uiText("X搜索或回执保存未完成；本日不重发，请查看X连接状态"));
     const enrichedX=second.candidates.some(item=>item.contentLinks?.some(link=>link.kind==='article'))?await this.enrichSearch(second,settings):second;
-    if(groups)return enrichedX;
-    const combined = mergeExplorationSearch(first,enrichedX);
-    const supplemental = await subscriptionDiscoveryCandidates(materials, settings.discoveryTopics, new Date(), excluded);
-    return mergeExplorationSearch(combined, supplemental);
+    const authoredX = groups && !settings.xFill ? { ...enrichedX, candidates: groups.flatMap(group => enrichedX.candidates.filter(candidate => candidate.query.startsWith(profileQuery(group))).slice(0, group.limit)) } : enrichedX;
+    return mergeDailySearch(first, authoredX, publications.status === 'fulfilled' ? publications.value : empty(uiText('公开网站更新暂时无法读取。')));
   }
   async refreshXStatus(settings=structuredClone(this.settings)) {
     let summary = !settings.xEnabled ? uiText("X热门搜索已关闭") : !settings.serviceToken ? uiText("X热门搜索未接通 · 材料服务未连接") : settings.xProvider === 'socialdata' && !settings.socialDataKey ? uiText("SocialData未接通 · Key未配置") : '';
@@ -284,7 +307,49 @@ export default class SourceWorkbench extends Plugin implements WorkbenchHost {
     try{const evidence=searchResultSchema.parse(await this.service('/v1/exploration/evidence',{candidates:search.candidates},settings));return searchResultSchema.parse({...search,candidates:evidence.candidates,snapshots:[...search.snapshots,...evidence.snapshots].slice(0,14),warnings:[...evidence.warnings,...search.warnings.filter(message=>!message.startsWith('部分候选只有标题')),...(evidence.candidates.some(item=>item.coverage==='metadata')?[uiText("部分候选只有标题，证据不足时不推荐")]:[])].slice(0,8)});}
     catch{return {...search,warnings:[...search.warnings,uiText("原页核对服务未完成，保留首次联网结果，不重发模型检索")].slice(0,8)};}
   }
-  private autoExplore() { const reading = this.library; void this.exploreNow(true).catch(error => { if (reading === this.library) { this.explorationSummary = uiText("探索结果未保存 · {0}", friendlyError(error)); this.refresh(); } }); }
+  private automaticDiscovery = new Set<string>();
+  private autoExplore() {
+    const reading = this.library;
+    if (this.unloaded || !this.settings.autoExplore || this.configurationIssue || this.automaticDiscovery.has(reading.root)) return;
+    this.automaticDiscovery.add(reading.root);
+    void this.exploreNow(true).catch(error => {
+      if (reading === this.library) { this.explorationSummary = uiText("探索结果未保存 · {0}", friendlyError(error)); this.refresh(); }
+    }).then(async () => {
+      if (this.unloaded || reading !== this.library || !this.settings.autoExplore || !this.projectConfigured) return;
+      try { await this.generateProject(true); }
+      catch (error) {
+        this.projectIssues.set(reading.root, friendlyError(error));
+        if (reading === this.library) this.refresh();
+      }
+    }).finally(() => this.automaticDiscovery.delete(reading.root));
+  }
+
+  private projects = new Map<string, ProjectReportLibrary>();
+  private projectIssues = new Map<string, string>();
+  private projectFor(root = this.library.root) {
+    let reports = this.projects.get(root);
+    if (!reports) { reports = new ProjectReportLibrary(this.store(root), root); this.projects.set(root, reports); }
+    return reports;
+  }
+  get projectConfigured() { return !!this.settings.serviceToken && this.guideConfigured; }
+  get projectIssue() { return this.projectIssues.get(this.library.root); }
+  get projectPendingSave() { return this.projectFor().pendingSave; }
+  readProjectReport(library: ReadingLibrary, date: string) { return this.projectFor(library.root).read(date); }
+  async generateProject(automatic = false) {
+    const reading = this.library, reports = this.projectFor(reading.root), settings = structuredClone(this.settings), language = readerLanguage();
+    this.assertWritable(reading.root);
+    if (!reports.pendingSave && !this.projectConfigured && !(await reports.read(beijingDate()))) throw new Error(uiText('生成项目报告需连接材料服务和模型。'));
+    const result = await reports.generate({ model: settings.guideModel, language, interests: (settings.explorationGoals + '\n' + settings.learningGoals).slice(0, 2500), automatic }, async exclude => {
+      const day = beijingDate();
+      const runs = await this.explorationFor(reading.root).runs().catch(() => []);
+      const x = projectLeads(runs.filter(run => run.date === day).flatMap(run => run.search?.candidates ?? []));
+      return withTimeout(this.service('/v1/projects/discover', { exclude, x }, settings), 25_000, uiText('项目来源暂时无法读取。'));
+    }, messages => this.answerReview(messages, settings, 3200, language));
+    if (!result) return '';
+    this.projectIssues.delete(reading.root);
+    if (reading === this.library) this.refresh();
+    return result.status === 'completed' ? uiText('项目报告已保存。') : result.error || uiText('项目报告请求结果尚未确认。');
+  }
   private async collectRecommendation(item:ExplorationRecommendation,library:ReadingLibrary,settings:Settings):Promise<ReadingItem> {
     if (item.candidate.origin === 'subscription') {
       const saved = (await library.list()).reverse().find(saved => saved.url && canonicalIdentity(saved.url) === canonicalIdentity(item.candidate.url));
@@ -292,7 +357,11 @@ export default class SourceWorkbench extends Plugin implements WorkbenchHost {
       return saved;
     }
     const host=new URL(item.candidate.url).hostname;
-    const topic = item.entry.section === 'technology' ? item.entry.kind === 'news' ? 'ai-news' : 'ai-learning' : ['business','investing','finance'].includes(item.entry.section ?? '') ? 'finance' : ['domestic','international'].includes(item.entry.section ?? '') ? 'headlines' : item.entry.section==='growth'?'cognition':item.entry.kind==='opinion'?'opinion':'leisure';
+    const section = item.entry.section ?? '';
+    const topic = ['ai','technology','applied-tech'].includes(section) ? item.entry.kind === 'news' ? 'ai-news' : 'ai-learning'
+      : ['business','investing','finance'].includes(section) ? 'finance'
+      : ['domestic','international','industry'].includes(section) ? 'headlines'
+      : ['growth','cognition','youth'].includes(section) ? 'cognition' : item.entry.kind === 'opinion' ? 'opinion' : 'leisure';
     const isVideo=['youtube.com','youtu.be','bilibili.com'].some(domain=>host===domain||host.endsWith(`.${domain}`));
     const isX=['x.com','www.x.com','twitter.com','www.twitter.com'].includes(host);
     const response=await this.service(isVideo?'/v1/transcript':isX?'/v1/exploration/x/free/post':'/v1/import',isVideo||isX?{url:item.candidate.url,topic}:{format:'url',url:item.candidate.url,topic},settings) as {material:unknown};
@@ -307,7 +376,13 @@ export default class SourceWorkbench extends Plugin implements WorkbenchHost {
     const library=this.library,settings=structuredClone(this.settings);if(this.claudianReason)throw new Error(this.claudianReason);
     const saved=await this.collectRecommendation(item,library,settings);return this.handoffKnowledge(saved,library,mode);
   }
-  async dismissExploration(id: string) { await this.explorationFor().dismiss(id); this.refresh(); }
+  async dismissExploration(id: string) {
+    const root = this.library.root, primary = this.explorationFor(root);
+    const legacy = this.explorationFor(root, true);
+    if ((await legacy.recommendations()).some(item => item.candidate.id === id)) await legacy.dismiss(id);
+    await primary.dismiss(id);
+    this.refresh();
+  }
   get guideConfigured() { return !!(this.settings.guideUrl && this.settings.guideModel && this.settings.guideKey); }
   get reviewActionLabel() { const session = this.reviewSessions.get(this.library.root); return session?.pendingSave ? uiText("重试保存 AI 导读") : session?.pendingRejected ? uiText("重试保存模型回执") : uiText("生成 AI 精选"); }
   async onload() {
@@ -564,8 +639,8 @@ export default class SourceWorkbench extends Plugin implements WorkbenchHost {
     catch (error) { warning = uiText("；今日清单保留：{0}", friendlyError(error)); }
     return uiText("AI 导读已保存{0}{1}", this.library !== library ? uiText("于 {0}", library.root) : '', warning);
   }
-  async answerReview(messages: ChatMessage[], settings: Settings, maximumTokens=8000): Promise<ReviewResponse> {
-    const response = await withTimeout(requestUrl({ url: `${apiBase(settings.guideUrl)}/chat/completions`, method: 'POST', headers: { Authorization: `Bearer ${settings.guideKey}`, 'Content-Type': 'application/json' }, body: JSON.stringify({ model: settings.guideModel, messages:readerLanguage()==='en'?messages.map((m,i)=>i===0&&m.role==='system'?{...m,content:m.content+'\nWrite reader-facing reasons, guides and uncertainty in English. Preserve source quotations and JSON keys.'}:m):messages, stream: false, max_tokens: maximumTokens, temperature: 0.2, response_format: { type: 'json_object' }, ...(new URL(settings.guideUrl).origin === 'https://api.deepseek.com' ? { thinking: { type: 'disabled' } } : {}) }), throw: false }), 60_000, uiText("轻处理模型响应超时，调用结果未知且可能已计费；本批不会重复发送，请核对提供方记录"));
+  async answerReview(messages: ChatMessage[], settings: Settings, maximumTokens=8000, language=readerLanguage()): Promise<ReviewResponse> {
+    const response = await withTimeout(requestUrl({ url: `${apiBase(settings.guideUrl)}/chat/completions`, method: 'POST', headers: { Authorization: `Bearer ${settings.guideKey}`, 'Content-Type': 'application/json' }, body: JSON.stringify({ model: settings.guideModel, messages:language==='en'?messages.map((m,i)=>i===0&&m.role==='system'?{...m,content:m.content+'\nWrite reader-facing reasons, guides and uncertainty in English. Preserve source quotations and JSON keys.'}:m):messages, stream: false, max_tokens: maximumTokens, temperature: 0.2, response_format: { type: 'json_object' }, ...(new URL(settings.guideUrl).origin === 'https://api.deepseek.com' ? { thinking: { type: 'disabled' } } : {}) }), throw: false }), 60_000, uiText("轻处理模型响应超时，调用结果未知且可能已计费；本批不会重复发送，请核对提供方记录"));
     if (response.status !== 200) throw new Error(uiText("轻处理模型返回 HTTP {0}；本批不会自动重发，请检查配置和提供方记录", response.status));
     let result: unknown; try { result = JSON.parse(response.text); } catch { throw new Error(uiText("轻处理模型响应不是有效 JSON；本批不会自动重发")); }
     const choice = asList(field(result, 'choices'))[0];
@@ -985,17 +1060,21 @@ class WorkbenchSettings extends PluginSettingTab {
     new Setting(daily).setName(uiText("学习目标与起点")).setDesc(uiText("用于 AI 阅读价值评分；可以修改，旧导读仍保留但不沿用旧目标评分。")).addTextArea(input => { input.inputEl.setAttribute('aria-label', uiText("学习目标与起点")); input.inputEl.maxLength = 2000; input.setValue(draft.learningGoals).onChange(value => { draft.learningGoals = value; }); });
     new Setting(daily).setName(uiText("同步后自动生成 AI 精选")).setDesc(uiText("默认关闭。开启且配置轻处理模型后，每次同步按每日上限处理；相同批次复用，失败或结果未知不会重发。")).addToggle(input => { input.toggleEl.setAttribute('aria-label', uiText("同步后自动生成 AI 精选")); input.setValue(draft.autoDailyAi).onChange(value => { draft.autoDailyAi = value; }); });
 
-    new Setting(exploration).setName(uiText("自动探索新内容")).setDesc(uiText("打开Obsidian或工作台时补查，之后每小时检查是否已有当天任务；每天一批，按下方总数上限精选。模型调用单独计费。")).addToggle(input => { input.toggleEl.setAttribute('aria-label',uiText("自动探索新内容")); input.setValue(draft.autoExplore).onChange(value=>{draft.autoExplore=value;}); });
-    new Setting(exploration).setName(uiText("每日探索推荐上限")).setDesc(uiText("1～12条，默认目标1～3条；综合网页、X与近期未读订阅共用总数。缺额时显示原因，当天已有回执按首次配置保留。")).addText(input=>{input.inputEl.type='number';input.inputEl.setAttribute('aria-label',uiText("每日探索推荐上限"));input.setValue(String(draft.explorationMaxItems)).onChange(value=>{draft.explorationMaxItems=value.trim()?Number(value):NaN;});});
-    for(const topic of discoveryTopics)new Setting(exploration).setName(uiText(topic.name)).setDesc(uiText("纳入主动发现；不影响已订阅来源的更新。")).addToggle(input=>{input.toggleEl.setAttribute('aria-label',uiText("发现板块：{0}", topic.name));input.setValue(draft.discoveryTopics.includes(topic.id)).onChange(value=>{const next=value?[...draft.discoveryTopics.filter(id=>id!==topic.id),topic.id]:draft.discoveryTopics.filter(id=>id!==topic.id);if(!next.length){new Notice(uiText("至少保留一个发现板块"));input.setValue(true);return;}draft.discoveryTopics=next;});});
+    new Setting(exploration).setName(uiText("每日自动推荐与项目拆解")).setDesc(uiText("Obsidian 运行时检查当天。远眺有缺额时用公开来源补齐。项目拆解每天生成一份，模型调用按你的接口计费。")).addToggle(input => { input.toggleEl.setAttribute('aria-label',uiText("每日自动推荐与项目拆解")); input.setValue(draft.autoExplore).onChange(value=>{draft.autoExplore=value;}); });
+    new Setting(exploration).setName(uiText("远眺每日条数")).setDesc(uiText("可填 11–30 条，默认 12 条。当天已开始的批次沿用原目标，修改次日生效。")).addText(input=>{
+      input.inputEl.type='number'; input.inputEl.min=String(minDiscoveryTarget); input.inputEl.max=String(maxDiscoveryTarget);
+      input.inputEl.setAttribute('aria-label',uiText("远眺每日条数"));
+      input.setValue(String(draft.explorationMaxItems)).onChange(value=>{draft.explorationMaxItems=value.trim()?Number(value):NaN;});
+    });
+    for(const topic of discoveryTopics)new Setting(exploration).setName(uiText(topic.name)).setDesc(uiText("纳入远眺。")).addToggle(input=>{input.toggleEl.setAttribute('aria-label',uiText("发现板块：{0}", topic.name));input.setValue(draft.discoveryTopics.includes(topic.id)).onChange(value=>{const next=value?[...draft.discoveryTopics.filter(id=>id!==topic.id),topic.id]:draft.discoveryTopics.filter(id=>id!==topic.id);if(!next.some(id=>id!=='industry')){new Notice(uiText("请至少保留一个行业动态以外的主题。"));input.setValue(true);return;}draft.discoveryTopics=next;});});
     new Setting(exploration).setName(uiText("探索检索渠道")).setDesc(uiText("DeepSeek原生联网复用上方模型Key，无需另买搜索服务，会产生模型用量；公开检索以技术社区为主；Tavily需要搜索Key。")).addDropdown(input => { input.selectEl.setAttribute('aria-label',uiText("探索检索渠道")); input.addOption('deepseek-web',uiText("DeepSeek原生联网")).addOption('public',uiText("免Key技术社区检索")).addOption('tavily',uiText("Tavily网页检索")).setValue(draft.searchProvider).onChange(value=>{draft.searchProvider=value as Settings['searchProvider'];}); });
     new Setting(exploration).setName(uiText("搜索 API Key")).setDesc(uiText("仅Tavily需要；本地保存，发送到该检索提供方。")).addText(input=>{input.inputEl.type='password';input.inputEl.setAttribute('aria-label',uiText("搜索 API Key"));input.setValue(draft.searchKey).onChange(value=>{draft.searchKey=value;});});
     new Setting(exploration).setName(uiText("探索关键词")).setDesc(uiText("1～2行补充偏好；开启板块中的任一方向即可相关，不要求所有关键词同时命中。原生联网适合跨板块发现，公开技术社区覆盖较窄。")).addTextArea(input=>{input.inputEl.setAttribute('aria-label',uiText("探索关键词"));input.inputEl.maxLength=500;input.setValue(draft.searchQueries).onChange(value=>{draft.searchQueries=value;});});
     new Setting(exploration).setName(uiText("探索兴趣与内容偏好")).setDesc(uiText("关注哪些方向、希望看什么形式的内容；与每日正文阅读的学习起点分别保存。")).addTextArea(input=>{input.inputEl.setAttribute('aria-label',uiText("探索兴趣与内容偏好"));input.inputEl.maxLength=2000;input.setValue(draft.explorationGoals).onChange(value=>{draft.explorationGoals=value;});});
 
-    new Setting(x).setName(uiText("每日推荐来源")).addDropdown(input=>input.addOption('mixed',uiText("综合推荐")).addOption('x',uiText("X 精选")).setValue(draft.recommendationMode).onChange(v=>{draft.recommendationMode=v as Settings['recommendationMode'];}));
-    new Setting(x).setName(uiText("X 兴趣配额")).setDesc(uiText("每行：名称 | 条数 | 板块 | 关键词或 @作者。可设 1–3 组，共 1–12 条，默认 10 条。板块：technology、growth、life、business、investing、finance、domestic、international。")).addTextArea(input=>input.setValue(draft.xProfile).onChange(v=>{draft.xProfile=v;}));
-    new Setting(x).setName(uiText("空余名额用于其他兴趣组")).addToggle(input=>input.setValue(draft.xFill).onChange(v=>{draft.xFill=v;}));
+    new Setting(x).setName(uiText("X 搜索方式")).setDesc(uiText("X 的候选与其他网站一起排名。")).addDropdown(input=>input.addOption('mixed',uiText("按远眺主题")).addOption('x',uiText("按自定义兴趣组")).setValue(draft.recommendationMode).onChange(v=>{draft.recommendationMode=v as Settings['recommendationMode'];}));
+    new Setting(x).setName(uiText("X 兴趣组")).setDesc(uiText("每行填写 名称 | 条数 | 板块 | 关键词或 @作者。可设 1–3 组。")).addTextArea(input=>input.setValue(draft.xProfile).onChange(v=>{draft.xProfile=v;}));
+    new Setting(x).setName(uiText("允许更多组内候选参与排序")).addToggle(input=>input.setValue(draft.xFill).onChange(v=>{draft.xFill=v;}));
     new Setting(x).setName(uiText("加入X热门搜索")).setDesc(uiText("按开启板块搜索近七天Top帖子，每日最多三个首页。免费接法使用你自己的X账号，与其他渠道共用每日推荐上限。")).addToggle(input=>{input.toggleEl.setAttribute('aria-label',uiText("加入X热门搜索"));input.setValue(draft.xEnabled).onChange(value=>{draft.xEnabled=value;});});
     new Setting(x).setName(uiText("X接入方式")).setDesc(uiText("默认免费账号接入；SocialData保留为可选付费渠道，不会自动切换或代充值。AI筛选仍使用已有模型连接。")).addDropdown(input=>{input.selectEl.setAttribute('aria-label',uiText("X接入方式"));input.addOption('free',uiText("免费 · 自己的X账号")).addOption('socialdata',uiText("SocialData · 付费")).setValue(draft.xProvider).onChange(value=>{draft.xProvider=value as Settings['xProvider'];});});
     new Setting(x).setName(uiText("免费X账号连接")).setDesc(uiText("打开专用登录窗口，完成登录后只在本机保存X登录状态。登录失效时可再次连接，不用在聊天里发送凭据。")).addButton(button=>button.setButtonText(uiText("连接X账号")).onClick(async()=>{button.setDisabled(true);try{await this.plugin.service('/v1/exploration/x/free/login',{},parseSettings(draft));new Notice(uiText("请在专用X窗口完成登录，随后点击检查X连接"));}catch(error){new Notice(friendlyError(error));}finally{button.setDisabled(false);}}));
