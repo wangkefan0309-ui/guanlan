@@ -70,10 +70,16 @@ const topicSignals: Record<DiscoveryTopic, RegExp> = {
 };
 
 function suggestedTopic(candidate: ExplorationCandidate, topics: DiscoveryTopic[]) {
+  if (industryNews(candidate)) return topics.includes('industry')?'industry':undefined;
   if (candidate.topicHint && candidate.topicHint !== 'industry' && topics.includes(candidate.topicHint)) return candidate.topicHint;
   return topics.find(topic => topicSignals[topic].test(candidate.title))
-    ?? (candidate.topicHint === 'industry' && topics.includes('industry') ? 'industry' : undefined)
     ?? topics.find(topic => topicSignals[topic].test(candidate.excerpt));
+}
+
+function industryNews(candidate: ExplorationCandidate) {
+  const headline=candidate.title;
+  if(/\b(?:how (?:to|we|it)|why|explained|guide|tutorial|case study)\b|教程|实测|复盘|原理|怎么|如何/i.test(headline))return false;
+  return candidate.topicHint==='industry'||/\b(?:launch(?:es|ed)?|unveil(?:s|ed)?|acquir(?:es|ed)|funding round|stock surge)\b|发布新[款品版]|宣布发布|获融资|股价上涨|完成收购/i.test(headline);
 }
 
 const reviewRow = z.object({
@@ -120,7 +126,8 @@ export function dailyEntries(candidates: ExplorationCandidate[], reviewed: Explo
   }
   return candidates.map(candidate => {
     const reviewed = rows.get(candidate.id);
-    const section = reviewed?.label === 'PASS' || reviewed?.label === 'BLOCK' ? reviewed.section : suggestedTopic(candidate, topics);
+    const section = industryNews(candidate) ? suggestedTopic(candidate,topics)
+      : reviewed?.label === 'PASS' || reviewed?.label === 'BLOCK' ? reviewed.section : suggestedTopic(candidate, topics);
     const uncertainty = candidate.linkedEvidence
       ? (language === 'en' ? 'Based on the post and a short excerpt from its link.' : '依据帖文和外链摘录。')
       : (language === 'en' ? 'Based on the available excerpt.' : '依据当前可读摘录。');
@@ -132,47 +139,62 @@ export function dailyEntries(candidates: ExplorationCandidate[], reviewed: Explo
 
 export type DailyChoice = { candidate: ExplorationCandidate; entry: ExplorationEntry };
 
+function choiceKeys({candidate,entry}: DailyChoice) {
+  const title=candidate.title.toLowerCase().replace(/[^\p{L}\p{N}]+/gu,'');
+  const links=[candidate.url,candidate.linkedEvidence?.url,...(candidate.contentLinks??[]).filter(link=>link.kind==='article'||link.kind==='video').map(link=>link.url)];
+  return [...new Set([...links.flatMap(link=>link?[discoveryLinkKey(link)]:[]),'title:'+title,...(entry.event?['event:'+entry.event.toLowerCase()]:[])])];
+}
+
 export function selectDailyDiscovery(candidates: ExplorationCandidate[], entries: ExplorationEntry[], date: string, target: number, topics: DiscoveryTopic[], existing: DailyChoice[] = []) {
   const byId = new Map(candidates.map(item => [item.id, item]));
   const pool = entries.flatMap(entry => {
     const candidate = byId.get(entry.id);
     return candidate && entry.label === 'PASS' && entry.section && topics.includes(entry.section) && hasDailyEvidence(candidate, date) ? [{ candidate, entry }] : [];
   });
-  const selected: DailyChoice[] = [...existing];
-  const publishers = new Map<string, number>(), sections = new Map<DiscoveryTopic, number>();
-  const events = new Set<string>(), titles = new Set<string>(), urls = new Set<string>();
   const time = Date.parse(date + 'T00:00:00+08:00');
-  const titleKey = (title: string) => title.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '');
-  const record = ({ candidate, entry }: DailyChoice) => {
-    const host = discoveryPublisher(candidate.url);
-    publishers.set(host, (publishers.get(host) ?? 0) + 1);
-    if (entry.section) sections.set(entry.section, (sections.get(entry.section) ?? 0) + 1);
-    if (entry.event) events.add(entry.event.toLowerCase());
-    titles.add(titleKey(candidate.title));
-    urls.add(discoveryLinkKey(candidate.url));
+  const scored=(item:DailyChoice)=>{
+    const days=Math.max(0,(time-Date.parse(item.candidate.date??''))/dayMs);
+    const recency=Number.isFinite(days)?Math.max(0,28-days):0;
+    return {...item,host:discoveryPublisher(item.candidate.url),keys:choiceKeys(item),score:item.entry.score+recency-(item.entry.section==='industry'?30:0)};
   };
-  existing.forEach(record);
+  const ranked=pool.map(scored), previous=existing.map(scored);
+  const conflicts=new Map<string,number>();
+  for(const item of ranked)for(const key of item.keys)conflicts.set(key,(conflicts.get(key)??0)+1);
   const publisherLimit = Math.ceil(target / 2);
   const industryLimit = Math.max(1, Math.floor(target / 10));
-  const available = ({ candidate, entry }: DailyChoice) => (publishers.get(discoveryPublisher(candidate.url)) ?? 0) < publisherLimit
-    && (entry.section !== 'industry' || (sections.get('industry') ?? 0) < industryLimit)
-    && (!entry.event || !events.has(entry.event.toLowerCase())) && !titles.has(titleKey(candidate.title)) && !urls.has(discoveryLinkKey(candidate.url));
-  const priority = ({ candidate, entry }: DailyChoice) => {
-    const days = Math.max(0, (time - Date.parse(candidate.date ?? '')) / dayMs);
-    const recency = Number.isFinite(days) ? Math.max(0, 28 - days) : 0;
-    return entry.score + recency - 27 * (publishers.get(discoveryPublisher(candidate.url)) ?? 0)
-      - 12 * (sections.get(entry.section!) ?? 0) - (entry.section === 'industry' ? 30 : 0);
+  const propose = (limit:number, omit?:string) => {
+    const selected:typeof ranked=[], publishers=new Map<string,number>(),sections=new Map<DiscoveryTopic,number>(),seen=new Set<string>();
+    const record=(item:typeof ranked[number])=>{
+      publishers.set(item.host,(publishers.get(item.host)??0)+1);
+      if(item.entry.section)sections.set(item.entry.section,(sections.get(item.entry.section)??0)+1);
+      for(const key of item.keys)seen.add(key);
+    };
+    previous.forEach(record);
+    const choose=(topic?:DiscoveryTopic)=>{
+      if(previous.length+selected.length>=target)return false;
+      const priority=(item:typeof ranked[number])=>item.score-27*(publishers.get(item.host)??0)-12*(sections.get(item.entry.section!)??0);
+      const next=ranked.filter(item=>item.candidate.id!==omit&&(!topic||item.entry.section===topic)&&(publishers.get(item.host)??0)<limit
+        && (item.entry.section!=='industry'||(sections.get('industry')??0)<industryLimit)&&!item.keys.some(key=>seen.has(key)))
+        .sort((a,b)=>priority(b)-priority(a)||a.candidate.id.localeCompare(b.candidate.id))[0];
+      if(!next)return false;
+      selected.push(next);record(next);return true;
+    };
+    for(const topic of topics)if(topic!=='industry'&&!sections.has(topic))choose(topic);
+    if(topics.includes('industry')&&sections.size>=Math.min(4,topics.length-1)&&!sections.has('industry'))choose('industry');
+    while(choose()) { /* Balance the remaining positions using eligible items. */ }
+    return selected;
   };
-  const choose = (topic?: DiscoveryTopic) => {
-    if (selected.length >= target) return false;
-    const next = pool.filter(item => (!topic || item.entry.section === topic) && available(item))
-      .sort((a, b) => priority(b) - priority(a) || a.candidate.id.localeCompare(b.candidate.id))[0];
-    if (!next) return false;
-    selected.push(next); record(next);
-    return true;
-  };
-  for (const topic of topics) if (topic !== 'industry' && !sections.has(topic)) choose(topic);
-  if (topics.includes('industry') && sections.size >= Math.min(4, topics.length - 1) && !sections.has('industry')) choose('industry');
-  while (choose()) { /* balance topics and publishers for the remaining positions */ }
-  return selected.slice(existing.length).map(({ candidate }) => candidate.id);
+  let best=propose(publisherLimit);
+  const missing=()=>best.length+existing.length<target;
+  for (const winner of best.filter(item=>item.keys.some(key=>(conflicts.get(key)??0)>1))) {
+    if(!missing())break;
+    const alternate=propose(publisherLimit,winner.candidate.id);
+    if(alternate.length>best.length)best=alternate;
+  }
+  if(missing()) {
+    const alternate=propose(target-1);
+    const hosts=new Set([...previous,...alternate].map(item=>item.host));
+    if(hosts.size>=2&&alternate.length>best.length)best=alternate;
+  }
+  return best.map(({candidate})=>candidate.id);
 }

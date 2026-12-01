@@ -83,6 +83,20 @@ const runSchema = z.object({
 export type ExplorationRun = z.infer<typeof runSchema>;
 const indexSchema = z.object({ schema: z.literal(1), runs: z.array(runSchema).max(400), dismissed: z.array(z.string().regex(/^[a-f0-9]{64}$/)).max(1000).default([]), recoveries: z.array(runSchema).max(400).default([]), supplements: z.array(runSchema).max(2400).default([]) }).strict();
 type Index = z.infer<typeof indexSchema>;
+type PublicGoal = { maxItems:number; sections:DiscoveryTopic[] };
+function recentChoices(state:Index, now:Date) {
+  const recent=beijingDate(new Date(now.getTime()-30*86_400_000));
+  const ids=new Set(state.dismissed), urls:string[]=[];
+  for(const run of [...state.runs,...state.recoveries,...state.supplements]){
+    if(run.date<recent)continue;
+    for(const id of run.selected)ids.add(id);
+    for(const item of run.search?.candidates.filter(item=>run.selected.includes(item.id))??[]){
+      urls.push(item.url);
+      if(item.linkedEvidence)urls.push(item.linkedEvidence.url);
+    }
+  }
+  return {ids,urls};
+}
 export interface ExplorationOptions { provider: typeof explorationProviders[number]; queries: string[]; goals: string; model: string; endpoint: string; maxItems?: number; sections?: DiscoveryTopic[]; xGroups?:XGroup[]; xFill?:boolean; dailyLanguage?: 'zh' | 'en' }
 export interface ExplorationRecommendation { candidate: ExplorationCandidate; entry: ExplorationEntry; run: ExplorationRun }
 export interface ExplorationDay {date:string;status:ExplorationRun['status'];count:number;target?:number;savedCount?:number;error?:string;path?:string;supplementPaths?:string[];legacyX?:boolean;legacyXPath?:string;warnings:string[];summary?:string;unranked?:{title:string;url:string}[]}
@@ -267,14 +281,32 @@ export class ExplorationLibrary {
       for (const key of ['provider','model','endpoint','goals','promptVersion','queries','maxItems','sections','xGroups','xFill'] as const) if (JSON.stringify(original[key]) !== JSON.stringify(recovery[key])) throw new Error('探索重校验配置与首次请求不符');
       recovered.add(original.id);
     }
-    const totals = new Map(state.runs.filter(run => run.promptVersion === 'exploration-9').map(run => [run.id, { original: run, selected: new Set(run.selected) }]));
+    const totals = new Map(state.runs.map(run => [run.id, { original: run, selected: new Set(run.promptVersion==='exploration-9'?run.selected:[]),
+      goal:run.promptVersion==='exploration-9'?run:undefined as ExplorationRun|undefined }]));
     for (const run of state.supplements) {
       const batch = totals.get(run.supplementOf ?? '');
-      if (!batch || batch.original.status !== 'completed' || batch.original.date !== run.date || batch.original.maxItems !== run.maxItems || JSON.stringify(batch.original.sections) !== JSON.stringify(run.sections)
+      const goal=batch?.goal??run;
+      if (!batch || batch.original.date !== run.date || goal.maxItems !== run.maxItems || JSON.stringify(goal.sections) !== JSON.stringify(run.sections)
         || run.selected.some(id => batch.selected.has(id)) || batch.selected.size + run.selected.length > run.maxItems!) throw new Error('远眺补充与当天目标不匹配');
+      batch.goal=goal;
       for (const id of run.selected) batch.selected.add(id);
     }
     return { state, text };
+  }
+  private async recoverDurable() {
+    let saved=await this.load();
+    const interrupted=[...saved.state.runs,...saved.state.recoveries,...saved.state.supplements].filter(run=>run.status==='started');
+    for(const run of interrupted){
+      const journal=await this.files.read(`${this.root}/_工作台/探索/${run.id}.json`);
+      if(journal===null)continue;
+      const result=runSchema.parse(JSON.parse(journal));
+      const identityKeys=['id','date','createdAt','provider','model','endpoint','goals','promptVersion','queries','maxItems','sections','xGroups','xFill','recoveredFrom','supplementOf'] as const;
+      if(result.status==='started'||identityKeys.some(key=>JSON.stringify(result[key])!==JSON.stringify(run[key])))throw new Error('探索恢复回执身份不符或没有完整结果');
+      this.pending=result;
+      await this.finish();
+      saved=await this.load();
+    }
+    return saved;
   }
   private async commit(state: Index, expected: string | null) { await this.files.write(`${this.root}/_工作台/探索/state.json`, JSON.stringify(indexSchema.parse(state), null, 2), expected); }
   async runs() { return (await this.load()).state.runs; }
@@ -294,16 +326,21 @@ export class ExplorationLibrary {
       const group = supplements.get(run.supplementOf!) ?? [];
       group.push(run); supplements.set(run.supplementOf!, group);
     }
-    const recommendations=effective.slice().reverse().flatMap(run=>[run,...supplements.get(run.id)??[]]).filter(run=>run.status==='completed').flatMap(run=>run.selected.filter(id=>!state.dismissed.includes(id)).map(id=>({run,candidate:run.search!.candidates.find(item=>item.id===id)!,entry:run.entries.find(item=>item.id===id)!}))).filter(item=>!!item.candidate&&!!item.entry&&(item.run.promptVersion === 'exploration-9' ? hasDailyEvidence(item.candidate,item.run.date) : currentEvidence(item.candidate,item.run.date)));
+    const originalId=(run:ExplorationRun)=>run.recoveredFrom??run.id;
+    const recommendations=effective.slice().reverse().flatMap(run=>{
+      const additions=supplements.get(originalId(run))??[];
+      return run.promptVersion==='exploration-9'||!additions.length?[run,...additions]:additions;
+    }).filter(run=>run.status==='completed').flatMap(run=>run.selected.filter(id=>!state.dismissed.includes(id)).map(id=>({run,candidate:run.search!.candidates.find(item=>item.id===id)!,entry:run.entries.find(item=>item.id===id)!}))).filter(item=>!!item.candidate&&!!item.entry&&(item.run.promptVersion === 'exploration-9' ? hasDailyEvidence(item.candidate,item.run.date) : currentEvidence(item.candidate,item.run.date)));
     const visibleCounts = new Map<string, number>();
     for (const { run } of recommendations) visibleCounts.set(run.date, (visibleCounts.get(run.date) ?? 0) + 1);
     const days = effective.map(run => {
-      const additions = supplements.get(run.id) ?? [];
-      const savedCount = run.selected.length + additions.reduce((sum, value) => sum + value.selected.length, 0);
-      return { date:run.date,status:run.status,count:visibleCounts.get(run.date)??0,error:run.error,path:run.path,
-        ...(run.promptVersion === 'exploration-9' ? { target:run.maxItems,savedCount,supplementPaths:additions.flatMap(value=>value.path?[value.path]:[]) } : {}),
-        ...(run.status==='failed'&&run.search?{unranked:run.search.candidates.filter(c=>!state.dismissed.includes(c.id)&&hasExplorationEvidence(c)).slice(0,run.maxItems??3).map(({title,url})=>({title,url}))}:{}),
-        warnings:[...new Set([...(run.search?.warnings??[]),...additions.flatMap(value=>value.search?.warnings??[])])],summary:explorationRunSummary(run,language,savedCount) };
+      const additions = supplements.get(originalId(run)) ?? [];
+      const daily=run.promptVersion==='exploration-9', display=(daily&&run.status==='completed'?run:additions[0])??run;
+      const savedCount = (daily?run.selected.length:0) + additions.reduce((sum, value) => sum + value.selected.length, 0);
+      return { date:run.date,status:display.status,count:visibleCounts.get(run.date)??0,error:run.error,path:display.path,
+        ...(display.promptVersion === 'exploration-9' ? { target:display.maxItems,savedCount,supplementPaths:additions.flatMap(value=>value.path&&value!==display?[value.path]:[]) } : {}),
+        ...(display.status==='failed'&&run.search?{unranked:run.search.candidates.filter(c=>!state.dismissed.includes(c.id)&&hasExplorationEvidence(c)).slice(0,run.maxItems??3).map(({title,url})=>({title,url}))}:{}),
+        warnings:[...new Set([...(run.search?.warnings??[]),...additions.flatMap(value=>value.search?.warnings??[])])],summary:explorationRunSummary(display,language,display.promptVersion==='exploration-9'?savedCount:run.selected.length) };
     });
     return {recommendations,days};
   }
@@ -379,7 +416,7 @@ export class ExplorationLibrary {
     const { dailyLanguage, ...captured } = structuredClone(options); const urls = knownUrls.slice();
     return this.serial(async () => {
       if (this.pending) return this.finish();
-      const saved = await this.load(); const date = beijingDate(this.now());
+      const saved = await this.recoverDurable(); const date = beijingDate(this.now());
       const original = saved.state.runs.find(run => run.date === date);
       const existing = saved.state.recoveries.find(run => run.recoveredFrom === original?.id) ?? original;
       if (existing) {
@@ -403,13 +440,7 @@ export class ExplorationLibrary {
       // Failures, including unknown timeout outcomes, consume today's one batch.
       try {
         run.search = searchResultSchema.parse(await search());
-        const excluded = new Set(saved.state.dismissed);
-        const recentUrls: string[] = [];
-        for (const old of [...saved.state.runs, ...saved.state.recoveries, ...saved.state.supplements]) {
-          if (old.date < beijingDate(new Date(this.now().getTime()-30*86400_000))) continue;
-          for (const item of old.selected) excluded.add(item);
-          if (dailyLanguage) recentUrls.push(...old.search?.candidates.filter(item => old.selected.includes(item.id)).map(item => item.url) ?? []);
-        }
+        const {ids:excluded,urls:recentUrls}=recentChoices(saved.state,this.now());
         if (dailyLanguage) {
           await this.evaluateDaily(run, [...urls, ...recentUrls], excluded, dailyLanguage, answer);
           this.pending = run;
@@ -451,48 +482,33 @@ export class ExplorationLibrary {
     run.status = 'completed';
   }
 
-  async supplementDaily(search: () => Promise<ExplorationSearchResult>, knownUrls: string[], language: 'en' | 'zh', automatic: boolean) {
+  async supplementDaily(search: () => Promise<ExplorationSearchResult>, knownUrls: string[], language: 'en' | 'zh', automatic: boolean, options?:PublicGoal) {
     const urls = knownUrls.slice();
     return this.serial(async () => {
       if (this.pending) return this.finish();
-      const saved = await this.load(), now = this.now(), date = beijingDate(now);
+      const saved = await this.recoverDurable(), now = this.now(), date = beijingDate(now);
       const original = saved.state.runs.find(run => run.date === date);
-      if (!original || original.promptVersion !== 'exploration-9' || original.status !== 'completed') return;
+      if (!original) return;
       const additions = saved.state.supplements.filter(run => run.supplementOf === original.id);
+      const goal=(original.promptVersion==='exploration-9'?original:additions[0])??options;
+      if(!goal?.maxItems||!goal.sections)return;
       const unfinished = additions.find(run => run.status === 'started');
-      if (unfinished) {
-        const json = await this.files.read(`${this.root}/_工作台/探索/${unfinished.id}.json`);
-        if (json !== null) {
-          const run = runSchema.parse(JSON.parse(json));
-          for (const key of ['id', 'date', 'createdAt', 'supplementOf', 'provider', 'maxItems', 'sections'] as const) {
-            if (JSON.stringify(run[key]) !== JSON.stringify(unfinished[key])) throw new Error('远眺补充回执与保存的请求不符');
-          }
-          if (run.status !== 'completed') throw new Error('远眺补充回执尚无结果');
-          this.pending = run;
-          return this.finish();
-        }
-      }
-      const selected: DailyChoice[] = [original, ...additions].flatMap(run => run.selected.map(id => ({ candidate: run.search!.candidates.find(candidate => candidate.id === id)!, entry: run.entries.find(entry => entry.id === id)! })));
-      if (selected.length >= original.maxItems!) return;
-      const last = Math.max(this.lastPublicAttempt, Date.parse(original.createdAt), ...additions.map(run => Date.parse(run.createdAt)));
+      const combined=original.promptVersion==='exploration-9'?[original,...additions]:additions;
+      const selected: DailyChoice[] = combined.flatMap(run => run.selected.map(id => ({ candidate: run.search!.candidates.find(candidate => candidate.id === id)!, entry: run.entries.find(entry => entry.id === id)! })));
+      if (selected.length >= goal.maxItems) return;
+      const last = Math.max(this.lastPublicAttempt, ...additions.map(run => Date.parse(run.createdAt)));
       if (now.getTime() - last < (automatic ? 3_600_000 : 30_000)) return;
       this.lastPublicAttempt = now.getTime();
       const supply = searchResultSchema.parse(await search());
-      const excluded = new Set(saved.state.dismissed);
-      const recent = beijingDate(new Date(now.getTime() - 30 * 86_400_000));
-      for (const old of [...saved.state.runs, ...saved.state.recoveries, ...saved.state.supplements]) {
-        if (old.date < recent) continue;
-        for (const id of old.selected) excluded.add(id);
-        urls.push(...old.search?.candidates.filter(candidate => old.selected.includes(candidate.id)).map(candidate => candidate.url) ?? []);
-      }
+      const {ids:excluded,urls:recentUrls}=recentChoices(saved.state,now);
       for (const entry of original.entries) if (entry.label === 'BLOCK') excluded.add(entry.id);
-      supply.candidates = eligibleDailyCandidates(supply.candidates, urls, excluded, date);
-      const entries = dailyEntries(supply.candidates, [], undefined, original.sections!, language);
-      const ids = selectDailyDiscovery(supply.candidates, entries, date, original.maxItems!, original.sections!, selected);
+      supply.candidates = eligibleDailyCandidates(supply.candidates, [...urls,...recentUrls], excluded, date);
+      const entries = dailyEntries(supply.candidates, [], undefined, goal.sections, language);
+      const ids = selectDailyDiscovery(supply.candidates, entries, date, goal.maxItems, goal.sections, selected);
       if (!ids.length) return;
       const createdAt = now.toISOString();
       const record = unfinished ?? runSchema.parse({ id: await hash(`public:${original.id}:${createdAt}`), date, createdAt, supplementOf: original.id,
-        provider: 'public', queries: original.queries, goals: original.goals, model: '', endpoint: '', promptVersion: 'exploration-9', status: 'started', maxItems: original.maxItems, sections: original.sections });
+        provider: 'public', queries: original.queries, goals: original.goals, model: '', endpoint: '', promptVersion: 'exploration-9', status: 'started', maxItems: goal.maxItems, sections: goal.sections });
       if (!unfinished) {
         saved.state.supplements.push(record);
         await this.commit(saved.state, saved.text);

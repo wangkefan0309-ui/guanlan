@@ -18,9 +18,9 @@ export function publicationItems(items:ReadingItem[],sources:UpdateSource[]):Rea
 }
 function displayUpdates(items:ReadingItem[], sources:UpdateSource[], preferences?:UpdatesPreferences) {
   if(!preferences)return subscriptionUpdates(items,sources);
-  const matches=articleMatches(preferences), topics=new Map(sources.flatMap(source=>source.topic&&source.registry_id?[[source.registry_id,source.topic] as const]:[]));
-  const filtered=items.filter(item=>(!preferences.topics.length||preferences.topics.includes(topics.get(updateSourceId(item,sources)??'')??item.topic))&&matches(item));
-  return subscriptionUpdates(filtered,sources,preferences.order==='newest'?{}:undefined);
+  const matches=articleMatches(preferences);
+  const latest=subscriptionUpdates(items,sources,preferences.order==='newest'?{}:undefined);
+  return latest.filter(item=>(!preferences.topics.length||preferences.topics.includes(item.topic))&&matches(item));
 }
 export function updatesForDay(items: ReadingItem[], sources: UpdateSource[], day: string, preferences?:UpdatesPreferences) {
   const today = beijingDate();

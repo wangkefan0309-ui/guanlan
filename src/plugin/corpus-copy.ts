@@ -9,7 +9,7 @@ const digest=z.string().regex(/^[a-f0-9]{64}$/);
 const references=z.object({id:digest,version:digest,originalPath:z.string(),originalHash:digest,textPath:z.string(),textHash:digest.optional(),taskPath:z.string(),taskHash:digest.optional()});
 
 /** Copy the explicitly selected corpus, retaining its original logical keys. No source writes. */
-export async function copyVaultCorpus(vault:string, root:string, archive:DiskArchive) {
+export async function copyVaultCorpus(vault:string, root:string, archive:DiskArchive, allowNew:boolean) {
   if (archive.root!==root) throw new Error('迁移目标未绑定原阅读库');
   const index = root+'/_工作台/state.json', source=path.resolve(vault,...root.split('/'));
   if(!contains(vault,source)||source===path.resolve(vault))throw new Error('阅读库迁移路径越界');
@@ -69,7 +69,7 @@ export async function copyVaultCorpus(vault:string, root:string, archive:DiskArc
     const confirmed=await archive.readBinary(logical);
     if(!confirmed||await hash(confirmed)!==expected)throw new Error('迁移目标有不同内容或写入未核验 '+logical);
   };
-  await archive.connect(true);
+  await archive.connect(allowNew);
   for(const [logical,bytes] of preserved)await ensure(logical,bytes);
   for(const {from,hash:wanted} of entries.values()){
     if(from===index)continue;

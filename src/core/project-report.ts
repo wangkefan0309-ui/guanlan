@@ -13,7 +13,8 @@ const xPost = webUrl.refine(value => {
 }, '需要一条 X 原帖链接');
 const xProjectLead = z.object({ repository: repositoryName, post: xPost, date: z.iso.datetime(),
   likes: z.number().int().nonnegative(), reposts: z.number().int().nonnegative(), observedAt: z.iso.datetime() }).strict();
-export const projectSearchRequest = z.object({ x: z.array(xProjectLead).max(12).default([]), exclude: z.array(repositoryName).max(21).default([]) }).strict();
+export const projectSearchRequest = z.object({ x: z.array(xProjectLead).max(12).default([]), exclude: z.array(repositoryName).max(21).default([]),
+  interest:z.string().trim().max(1400).default('') }).strict();
 export const projectCandidate = z.object({ repository: repositoryName, description: z.string().max(400), stars: z.number().int().nonnegative(),
   createdAt: z.iso.datetime(), pushedAt: z.iso.datetime(), observedAt: z.iso.datetime(),
   readme: z.string().min(100).max(5200), x: xProjectLead.optional() }).strict();
@@ -87,12 +88,33 @@ export class ProjectReportLibrary {
   get busy() { return this.operations>0; }
   private path(date: string) { return `${this.root}/_工作台/项目拆解/${z.string().regex(dayPattern).parse(date)}.json`; }
 
-  async read(date: string) {
-    const text = await this.files.read(this.path(date));
-    if (text === null) return;
-    const run = runSchema.parse(JSON.parse(text));
-    if (run.date !== date) throw new Error('项目报告日期与文件不符');
-    return run;
+  private async readIndex(date:string) {
+    const path=this.path(date), saved=await this.files.read(path);
+    if(saved===null)return;
+    const run=runSchema.parse(JSON.parse(saved));
+    if(run.date!==date)throw new Error('项目报告日期与文件不符');
+    return {path,saved,run};
+  }
+
+  read(date: string) {
+    if(this.busy)return this.readIndex(date).then(result=>result?.run);
+    this.operations++;
+    const task=this.queue.then(()=>this.restore(date)).finally(()=>{this.operations--;});
+    this.queue=task.catch(()=>{});
+    return task;
+  }
+
+  private async restore(date: string) {
+    const indexed=await this.readIndex(date);
+    if(!indexed)return;
+    const {path,saved,run}=indexed;
+    if(run.status!=='started'||this.pending)return run;
+    const journal=await this.files.read(path.replace(/\.json$/,'.result.json'));
+    if(journal===null)return run;
+    const recovered=runSchema.parse(JSON.parse(journal));
+    if(recovered.date!==date||recovered.createdAt!==run.createdAt||recovered.model!==run.model||recovered.status==='started')throw new Error('项目报告回执与保存的请求不符');
+    this.pending={run:recovered,started:saved};
+    return this.finish();
   }
 
   private async finish() {
@@ -112,21 +134,13 @@ export class ProjectReportLibrary {
     this.operations++;
     const task = this.queue.then(async () => {
       if (this.pending) return this.finish();
-      const now = this.now(), date = beijingDate(now), path = this.path(date), saved = await this.files.read(path);
-      if (saved !== null) {
-        const existing = runSchema.parse(JSON.parse(saved));
-        if (existing.date !== date) throw new Error('项目报告日期与文件不符');
-        if (existing.status !== 'started') return existing;
-        const journal = await this.files.read(path.replace(/\.json$/, '.result.json'));
-        if (journal === null) return existing;
-        const recovered = runSchema.parse(JSON.parse(journal));
-        if (recovered.date !== date || recovered.createdAt !== existing.createdAt || recovered.model !== existing.model || recovered.status === 'started') throw new Error('项目报告回执与保存的请求不符');
-        this.pending = { run: recovered, started: saved };
-        return this.finish();
-      }
+      const now = this.now(), date = beijingDate(now), path = this.path(date);
+      const existing=await this.restore(date);
+      if(existing)return existing;
       if (options.automatic && now.getTime() - this.lastUnavailable < 3_600_000) return;
       const days = Array.from({ length: 21 }, (_, i) => beijingDate(new Date(now.getTime() - (i + 1) * 86_400_000)));
-      const history = await Promise.all(days.map(day => this.read(day)));
+      const history=[];
+      for(const day of days)history.push(await this.restore(day));
       const exclude = [...new Set(history.flatMap(run => run?.report ? [run.report.evidence.repository.toLowerCase()] : []))];
       this.lastUnavailable = now.getTime();
       const supply = projectSearchResult.parse(await search(exclude));

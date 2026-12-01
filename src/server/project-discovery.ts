@@ -11,6 +11,14 @@ const searchPage = z.object({ items: z.array(z.unknown()).max(50) });
 const readmeResponse = z.object({ content: z.string().max(1_800_000), encoding: z.literal('base64') });
 type Repository = z.infer<typeof githubRepository>;
 const dayMs = 86_400_000;
+const interestTopics = [
+  [/学生|教育|学习|study|learning|education/i,'education'],
+  [/人工智能|大模型|机器学习|\bai\b|\bllm\b/i,'artificial-intelligence'],
+  [/生产力|习惯|效率|productivity|workflow/i,'productivity'],
+  [/游戏|gaming|game development/i,'game-development'],
+  [/商业|创业|business|finance/i,'finance'],
+  [/写作|笔记|知识库|note taking|writing/i,'note-taking'],
+] as const;
 
 function readableReadme(markdown: string) {
   return markdown.slice(0, 48_000).replace(/<!--[\s\S]*?-->/g, '').replace(/\[?!\[[^\]]*\]\([^\n]*?\)(?:\]\([^\n]*?\))?/g, '')
@@ -27,7 +35,9 @@ export async function searchProjects(input: unknown, transport: SearchTransport 
   const created = new Date(now.getTime() - 45 * dayMs).toISOString().slice(0, 10);
   const pushed = new Date(now.getTime() - 21 * dayMs).toISOString().slice(0, 10);
   const prefix = `is:public fork:false archived:false stars:>=30 created:>=${created} pushed:>=${pushed}`;
-  const queries = [prefix + ' topic:productivity', prefix + ' topic:education', prefix];
+  const interests=interestTopics.filter(([pattern])=>pattern.test(request.interest)).map(([,topic])=>topic);
+  const topics=[...new Set([...interests,'productivity','education'])].slice(0,2);
+  const queries = [...topics.map(topic=>prefix+' topic:'+topic), prefix];
   const github = async (path: string) => JSON.parse(await transport(new URL(path, 'https://api.github.com'))) as unknown;
   const jobs = [
     ...[...observations.values()].filter(lead => !excluded.has(lead.repository.toLowerCase())).slice(0, 3)

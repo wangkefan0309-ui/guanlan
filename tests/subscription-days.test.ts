@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import type { FileStore, Material, ReadingItem } from '../src/core/model';
 import { defaultCategories, categoriesSchema } from '../src/core/categories';
 import { dayDisposition, publicationDay, subscriptionDays, updatesForDay, updatesByDay } from '../src/core/subscription-days';
+import { updatesPreferencesSchema } from '../src/core/reading-preferences';
 import { SubscriptionCollector } from '../src/server/subscriptions';
 import { parseRss } from '../src/server/rss';
 import { currentCategory } from '../src/ui/workbench';
@@ -50,6 +51,14 @@ describe('订阅每日页面和来源分组',()=>{
   it('同一材料不同日期的历史版本仍各自在日期页，不被较新日期版本吞掉',()=>{
     const old={id:'same',version:'old',sourceId:'WX-001',publishedAt:'2026-10-12T04:00:00Z',capturedAt:time}as ReadingItem,next={...old,version:'new',publishedAt:time},sources=[{registry_id:'WX-001',display_name:'来源'}];
     expect(updatesForDay([old,next],sources,'2026-10-12').map(item=>item.version)).toEqual(['old']);expect(updatesForDay([old,next],sources,'2026-10-13').map(item=>item.version)).toEqual(['new']);
+  });
+  it('来讯在同一天先选新版本，再根据现有正文和实际题材筛选',()=>{
+    const old={id:'same',version:'old',sourceId:'WX-001',publishedAt:time,capturedAt:time,title:'学习举例',body:'旧稿触发词',topic:'ai-learning'} as ReadingItem;
+    const latest={...old,version:'latest',body:'这篇更正稿与原文一致'};
+    const source={registry_id:'WX-001',display_name:'来源',topic:'law' as const};
+    const preferences=updatesPreferencesSchema.parse({include:'触发词',topics:['ai-learning']});
+    expect(updatesForDay([old,latest],[source],'2026-10-13',preferences)).toEqual([]);
+    expect(updatesForDay([old,latest],[source],'2026-10-13',{...preferences,include:'更正稿'})).toEqual([latest]);
   });
   it('认知和观点分组兼容旧分类，已保存的旧标签不会覆盖当前来源分组',()=>{
     expect(categoriesSchema.parse(defaultCategories().slice(0,6))).toHaveLength(6);

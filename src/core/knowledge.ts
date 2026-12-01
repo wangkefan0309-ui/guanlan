@@ -47,7 +47,7 @@ export function promotionPath(path:unknown):path is string{
 export class KnowledgePipeline {
   private queue: Promise<unknown> = Promise.resolve();
   readonly root: string;
-  constructor(private files: FileStore, root: string, private now = () => new Date().toISOString(), private delivery?: { archivePath?: (logical:string)=>string; taskFiles:FileStore; language:()=>'en'|'zh'; wikiFiles?: (location:string)=>Promise<WikiDelivery> }) { this.root = readingRoot(root); }
+  constructor(private files: FileStore, root: string, private now = () => new Date().toISOString(), private delivery?: { archivePath?: (logical:string)=>string; taskFiles:FileStore; taskNamespace?:string; language:()=>'en'|'zh'; wikiFiles?: (location:string)=>Promise<WikiDelivery> }) { this.root = readingRoot(root); }
   private serial<T>(work: () => Promise<T>): Promise<T> { const result=this.queue.then(work);this.queue=result.catch(()=>{});return result; }
   private path(item: Pick<ReadingItem,'id'|'version'>) { digest.parse(item.id);digest.parse(item.version);return `${this.root}/_工作台/知识接续/${item.id}-${item.version}.json`; }
   private validate(receipt: KnowledgeReceipt, item: Pick<ReadingItem,'id'|'version'>) {
@@ -83,9 +83,11 @@ export class KnowledgePipeline {
       const existing=await this.receipt(item);
       if(existing){await this.verify(existing);return existing;}
       const key=`${item.id.slice(0,20)}-${item.version.slice(0,20)}`;
+      const taskFolder=this.root+'/知识接续'+(this.delivery?.taskNamespace?'/'+this.delivery.taskNamespace:'');
       const receipt=receiptSchema.parse({schema:1,id:item.id,version:item.version,originalHash:item.originalHash,originalPath:item.originalPath,
         rawPath:`08_LLM Wiki/RAW/workbench-${item.originalHash}.${extension.data}`,sourceId:`SRC-${item.originalHash.slice(0,12)}`,
-        taskPath:`${this.root}/知识接续/${key}.md`,textPath:`${this.root}/知识接续/${key}-正文.md`,createdAt:this.now()});
+        taskPath:`${taskFolder}/${key}.md`,textPath:`${this.root}/知识接续/${key}-正文.md`,createdAt:this.now()});
+      checkReadingPath(this.root,receipt.taskPath);
       // This is an extraction snapshot, not the editable reading note or an AI guide.
       await this.ensure(receipt.textPath,knowledgeExtraction(item));
       const taskFiles=this.delivery?.taskFiles??this.files;
@@ -104,8 +106,8 @@ export class KnowledgePipeline {
         receipt.rawPath=wiki ? portableWikiPaths(receipt).raw : '08_LLM Wiki/RAW/workbench-reference-'+receipt.referenceHash+'.json';
         if (wiki) {
           receipt.wikiLocation = wiki.location;
-          if(wiki.external)receipt.wikiStaging=true;
-          const outputRoot=receipt.wikiStaging?portableWikiStagingRoot(receipt.taskPath):wiki.location;
+          receipt.wikiStaging=true;
+          const outputRoot=portableWikiStagingRoot(receipt.taskPath);
           task = portableWikiBrief({title:escapeLine(item.title), source:receipt, outputRoot, language:this.delivery?.language() ?? 'zh',
             original:physical(receipt.originalPath), extraction:physical(receipt.textPath), reference:physical(receipt.referencePath)});
         } else task=[
@@ -126,7 +128,11 @@ export class KnowledgePipeline {
     const bytes=await this.files.readBinary(receipt.originalPath);
     if(!bytes || await hash(bytes)!==receipt.originalHash)throw new Error('来源原件缺失或已被修改，请先恢复');
     if(receipt.referencePath&&await hash((await this.files.read(receipt.referencePath))??'')!==receipt.referenceHash)throw new Error('Archive reference has changed.');
-    for(const [path,digest] of [[receipt.taskPath,receipt.taskHash],[receipt.textPath,receipt.textHash]]){const files=path===receipt.taskPath?(this.delivery?.taskFiles??this.files):this.files;const content=await files.read(path!);if(content===null)throw new Error(`接续文件缺失，请恢复：${path}`);if(digest&&await hash(content)!==digest)throw new Error(`接续材料已被修改，保留原内容：${path}`);}
+    const task = await (this.delivery?.taskFiles ?? this.files).read(receipt.taskPath) ?? await this.files.read(receipt.taskPath);
+    for(const [path,digest,content] of [[receipt.taskPath,receipt.taskHash,task],[receipt.textPath,receipt.textHash,await this.files.read(receipt.textPath)]]){
+      if(content===null)throw new Error(`接续文件缺失，请恢复：${path}`);
+      if(digest&&await hash(content!)!==digest)throw new Error(`接续材料已被修改，保留原内容：${path}`);
+    }
   }
   chooseMode(item:Pick<ReadingItem,'id'|'version'>,mode:KnowledgeMode) {
     return this.serial(async()=>{
@@ -176,7 +182,11 @@ export class KnowledgePipeline {
     if (!destination) throw new Error('该知识库路径尚未配置');
     const extraction = (await this.files.read(receipt.textPath))!.slice(receipt.sourceOffset ?? 0);
     const existing = await verifyPortableWiki(receipt,destination,extraction);
-    if (existing || !receipt.wikiStaging || !receipt.wikiSubmittedAt) return existing;
+    if (!receipt.wikiStaging || !receipt.wikiSubmittedAt) return existing;
+    if(existing){
+      await savePortableWiki(existing,destination);
+      return existing;
+    }
     const taskFiles=this.delivery!.taskFiles, prefix=portableWikiStagingRoot(receipt.taskPath)+'/';
     const stage=await verifyPortableWiki(receipt,{readBinary: file=>taskFiles.readBinary(prefix+file)},extraction);
     if (!stage) return;
@@ -192,7 +202,7 @@ export class KnowledgePipeline {
       if (receipt.wikiLocation) {
         if (!receipt.submittedAt) return result;
         const verified = await this.portableStatus(receipt);
-        if (verified) return { ...result,outputs:verified.outputs,topics:verified.topics,label:'Wiki 已归纳' };
+        if (verified) return { ...result,outputs:[...verified.outputs],topics:verified.topics,label:'Wiki 已归纳' };
         return { ...result,label:receipt.wikiSubmittedAt?'已提交直接归纳，等待 Wiki 回执':'已提交，等待知识库回执' };
       }
       const sources=parseEvents(await wiki.read('08_LLM Wiki/state/source-events.jsonl')).filter(e=>e.source_id===receipt.sourceId);

@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { ExplorationLibrary } from '../src/core/exploration';
 import type { ExplorationCandidate, ExplorationOptions } from '../src/core/exploration';
 import { dailyDiscoveryTopics, type DiscoveryTopic } from '../src/core/discovery-topics';
+import { dailyEntries, selectDailyDiscovery } from '../src/core/daily-discovery';
 import { hash, type FileStore } from '../src/core/model';
 
 const root = '09_测试', now = new Date('2026-10-19T04:00:00Z'), statePath = `${root}/_工作台/探索/state.json`;
@@ -93,7 +94,8 @@ it('远眺以外部原文补齐固定目标，保存首批并且不重送模型'
   await expect(library.supplementDaily(publicSearch, knownUrls, 'zh', true)).rejects.toThrow('保存失败');
   files.fail = '';
   const reopened = new ExplorationLibrary(files, root, () => time);
-  await reopened.supplementDaily(async () => { throw new Error('只恢复已取到的公开结果'); }, knownUrls, 'zh', true);
+  time=new Date(time.getTime()+86_400_000);
+  await reopened.supplementDaily(async () => { throw new Error('跨日只恢复已取到的公开结果'); }, knownUrls, 'zh', true);
   const archive = await reopened.archive();
   expect(archive.days[0]).toMatchObject({ count: 12, savedCount: 12, target: 12 });
   expect(new Set(archive.recommendations.map(item => new URL(item.candidate.url).hostname)).size).toBeGreaterThan(3);
@@ -102,4 +104,43 @@ it('远眺以外部原文补齐固定目标，保存首批并且不重送模型'
   expect(await files.read(old[0]!.path!)).toBe(originalNote);
   expect(await reopened.runs()).toEqual(old);
   expect(paid).toEqual({ searches: 1, answers: 1 });
+});
+
+it('升级当天可用公开来源补齐失败的旧批次，保留原响应与固定数量', async () => {
+  const files=new Files(), source=await failedReceipt(files), library=new ExplorationLibrary(files,root,()=>now);
+  const candidates=await Promise.all(Array.from({length:16},async (_,index)=>{
+    const url='https://site'+(index%4)+'.example/news/'+index;
+    const excerpt='一篇具体解释技术怎么应用、原理是什么以及如何尝试的文章。'.repeat(3);
+    return {id:await hash(url),title:'技术说明 '+index,topicHint:'applied-tech' as const,source:'外部站点',url,excerpt,
+      date:now.toISOString(),dateKind:'published' as const,evidence:[excerpt],query:'公开来源',coverage:'search-excerpt' as const};
+  }));
+  const result=await library.supplementDaily(async()=>({candidates,warnings:[],snapshots:[],credits:0}),[],'zh',true,{maxItems:11,sections:['applied-tech']});
+  expect(result?.selected).toHaveLength(11);
+  expect((await library.archive()).days[0]).toMatchObject({target:11,savedCount:11,status:'completed'});
+  expect(await files.read(source.journalPath)).toBe(source.journal);
+  expect((await library.runs())[0]).toEqual(source.original);
+});
+
+it('以不同事件填满目标，将纯行业发布计入行业，合并引用同一篇原文的多个 X 帖', async () => {
+  const make=async (site:string,number:number,title='用案例解释代码 '+site+number):Promise<ExplorationCandidate>=>{
+    const url='https://'+site+'/posts/'+number,excerpt='这段原文解释了软件的原理和一个可验证的实际例子。'.repeat(3);
+    return {id:await hash(url),title,topicHint:'ai',source:site,url,excerpt,evidence:[excerpt],query:'test',dateKind:'unknown',coverage:'search-excerpt'};
+  };
+  const candidates=await Promise.all([
+    ...Array.from({length:7},(_,index)=>make('a.example',index)),
+    ...Array.from({length:3},(_,index)=>make('b.example',index)),
+    ...Array.from({length:2},(_,index)=>make('c.example',index)),
+  ]);
+  const entries=dailyEntries(candidates,[],undefined,['ai'],'zh');
+  entries[0]!.event=entries[7]!.event='same-event';
+  entries[0]!.score=100;
+  const chosen=selectDailyDiscovery(candidates,entries,'2026-10-19',11,['ai']);
+  expect(chosen).toHaveLength(11);
+  expect(chosen).not.toContain(candidates[0]!.id);
+  const launch=await make('news.example',1,'Company launches new AI product');
+  expect(dailyEntries([launch],[],undefined,['ai','industry'],'zh')[0]?.section).toBe('industry');
+  const picks=[candidates[0]!,await make('x.com',1),await make('other.example',1)];
+  picks[1]!.contentLinks=[{url:picks[0]!.url,kind:'article',label:'原文'}];
+  picks[2]!.contentLinks=[{url:picks[0]!.url,kind:'article',label:'原文'}];
+  expect(selectDailyDiscovery(picks,dailyEntries(picks,[],undefined,['ai'],'zh'),'2026-10-19',11,['ai'])).toHaveLength(1);
 });

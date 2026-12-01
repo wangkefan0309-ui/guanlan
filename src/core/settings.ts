@@ -9,7 +9,7 @@ import { defaultHistoryPreferences, defaultUpdatesPreferences, historyPreference
 const baseSettingsDefaults = { directory: '09_信息源', serviceUrl: 'http://127.0.0.1:27183', serviceToken: '', guideUrl: 'https://api.deepseek.com', guideModel: 'deepseek-flash', guideKey: '', dailyBudget: 50, dailyMaxItems: 3, learningGoals: defaultLearningGoals, dailyAiLimit: 1, autoDailyAi: false, autoSync: true, syncIntervalMinutes: 5, autoExplore: false, searchProvider: 'deepseek-web' as typeof explorationProviders[number], searchKey: '', searchQueries: 'AI应用 开源技术 商业案例\n认知与学习 年轻人 职业成长', explorationGoals: '找近期有具体例子、做法或证据的好文章、帖子、播客和视频。关注AI怎么用、怎么学习和思考、年轻人的成长经验、技术与商业案例。行业消息少量精选。', discoveryTopics: [...dailyDiscoveryTopics] as DiscoveryTopic[], explorationMaxItems: defaultDiscoveryTarget, xEnabled: true, xProvider: 'free' as 'free' | 'socialdata', socialDataKey: '' };
 export const settingsDefaults={...baseSettingsDefaults,historyMaxItems:2,historyPreferences:defaultHistoryPreferences,updatesPreferences:defaultUpdatesPreferences,
   projectAuto:false,projectInterests:'',initializedDirectories:[] as string[],initializedArchives:[] as string[],directoryApproved:false,archiveDirectory:'',
-  wikiLocation:'',knownWikiLocations:[] as string[],relocatedArchives:{} as Record<string,string>,
+  wikiLocation:'',knownWikiLocations:[] as string[],knownArchiveDirectories:[] as string[],relocatedArchives:{} as Record<string,string>,
   recommendationMode:'mixed' as 'mixed'|'x', xProfile:defaultXProfile, xFill:true, interfaceLanguage:'system' as 'system'|'en'|'zh'};
 export type Settings = typeof settingsDefaults;
 export function apiBase(value: string): string {
@@ -26,6 +26,7 @@ export function parseSettings(input: unknown): Settings {
   const location = z.string().trim().max(1024);
   const storage=z.object({initializedArchives:z.array(z.string().max(2048)).max(200).default([]),archiveDirectory:location.default(''),interfaceLanguage:z.enum(['system','zh','en']).default('system'),initializedDirectories:z.array(z.string()).max(100).default([]),directoryApproved:z.boolean().default(false),
     wikiLocation: location.default(''),knownWikiLocations:z.array(location.min(1)).max(100).default([]),
+    knownArchiveDirectories:z.array(location.min(1)).max(200).default([]),
     relocatedArchives:z.record(z.string().regex(/^Guanlan-[a-f0-9]{20}\/.+$/),z.string().transform(readingRoot)).default({}),
   }).parse(input);
   const preferences=z.object({recommendationMode:z.enum(['mixed','x']).default('mixed'),xProfile:z.string().trim().max(1000).default(defaultXProfile),xFill:z.boolean().default(true)}).parse(input);parseXProfile(preferences.xProfile).forEach(profileQuery);

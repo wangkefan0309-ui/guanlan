@@ -80,12 +80,23 @@ export async function verifyPortableWiki(source: PortableSource, files: Pick<Fil
       result.originalHash!==source.originalHash || result.referenceHash!==source.referenceHash || result.textHash!==source.textHash ||
       result.coverage!==source.inputCoverage || await hash(writer)!==result.readerHash) throw new Error('知识库产物的材料版本或读者稿哈希不符');
   if (!quoteMatches(extraction,result.evidence)) throw new Error('知识库引用与实际正文或字幕时间码不符');
-  return {outputs:[paths.reader, paths.agent], topics:[...new Set(result.topics)],
+  const topics=[...new Map(result.topics.map(topic=>[topic.normalize('NFKC').toLocaleLowerCase(),topic])).values()];
+  return {outputs:[paths.reader, paths.agent] as const, topics,
     files:[[paths.raw,raw],[paths.reader,writer],[paths.agent,agent]] as const};
 }
 
 export async function savePortableWiki(verified: NonNullable<Awaited<ReturnType<typeof verifyPortableWiki>>>, destination: WikiDelivery) {
-  const files = await Promise.all(verified.files.map(async ([path,bytes]) => ({path,bytes,
+  const [reader,agent]=verified.outputs;
+  const indexes=await Promise.all(verified.topics.map(async topic=>{
+    const normalized=topic.normalize('NFKC').toLocaleLowerCase();
+    const key=normalized.replace(/[^\p{L}\p{N}]+/gu,'-').replace(/^-|-$/g,'').slice(0,32)||'topic';
+    const safeTopic=topic.replace(/[\r\n<>\[\]\\]/g,' ').trim();
+    const name=reader.split('/').at(-1)!;
+    const path='wiki/topics/'+key+'-'+(await hash(normalized)).slice(0,10)+'/'+name;
+    const text='# '+safeTopic+'\n\n- [读者稿 / Reader note](../../readings/'+name+')\n- [来源档案 / Source dossier](../../../'+agent+')\n';
+    return [path,new TextEncoder().encode(text)] as const;
+  }));
+  const files = await Promise.all([...verified.files.slice(0,2),...indexes,verified.files[2]].map(async ([path,bytes]) => ({path,bytes,
     digest: await hash(bytes), existing: await destination.readBinary(path)})));
   for (const file of files) {
     if (file.existing && await hash(file.existing)!==file.digest) throw new Error('知识库已有不同版本，已保留：'+file.path);

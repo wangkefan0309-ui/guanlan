@@ -25,7 +25,7 @@ const publications: { name: string; url: string; topic?: DiscoveryTopic; podcast
   { name: 'Fast Company', url: 'https://www.fastcompany.com/latest/rss' },
 ];
 
-export async function searchPublicReading(readFeed = fetchFeed, now = new Date()) {
+export async function searchPublicReading(readFeed = fetchFeed, now = new Date(), page = 1) {
   const after = now.getTime() - discoveryLookbackDays * 86_400_000;
   const settled = await Promise.allSettled(publications.map(async source => {
     const response = await readFeed(source.url, { signal: AbortSignal.timeout(9_000) });
@@ -33,7 +33,7 @@ export async function searchPublicReading(readFeed = fetchFeed, now = new Date()
     const items = parseRss(response.body, response.url, false, { platform: 'rss', kind: source.podcast ? 'podcast' : undefined });
     const matching = items.filter(item => item.publishedAt && Date.parse(item.publishedAt) >= after && Date.parse(item.publishedAt) <= now.getTime());
     const candidates: ExplorationCandidate[] = [];
-    for (const item of matching.sort((a, b) => b.publishedAt!.localeCompare(a.publishedAt!)).slice(0, 28)) {
+    for (const item of matching.sort((a, b) => b.publishedAt!.localeCompare(a.publishedAt!)).slice(0, 45)) {
       const url = candidateUrl(item.url);
       const excerpt = item.summary.slice(0, 800);
       if (!url || excerpt.length < 40 || excerpt.toLowerCase() === item.title.toLowerCase() || /^(?:sponsored\b|advertorial\b|广告[ ：:]|推广[ ：:])/i.test(item.title)) continue;
@@ -55,6 +55,7 @@ export async function searchPublicReading(readFeed = fetchFeed, now = new Date()
   }
   const candidates: ExplorationCandidate[] = [];
   const seen = new Set<string>();
+  const skip=(page-1)*maxDiscoveryCandidates;
   while (groups.some(group => group.length) && candidates.length < maxDiscoveryCandidates) {
     for (const group of groups) {
       const candidate = group.shift();
@@ -62,6 +63,7 @@ export async function searchPublicReading(readFeed = fetchFeed, now = new Date()
       const key = discoveryLinkKey(candidate.url);
       if (seen.has(key)) continue;
       seen.add(key);
+      if(seen.size<=skip)continue;
       candidates.push(candidate);
       if (candidates.length === maxDiscoveryCandidates) break;
     }

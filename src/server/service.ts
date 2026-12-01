@@ -84,7 +84,11 @@ export function createSourceServer(options: { directory: string; token: string; 
       return json(response, 200, await youtubeAccess.configure(input, channel));
     }
     if (request.method === 'POST' && url.pathname === '/v1/exploration/search') return json(response, 200, await searchExploration(await readJson(request), options.explorationTransport));
-    if (request.method === 'GET' && url.pathname === '/v1/exploration/public-reading') return json(response, 200, await searchPublicReading());
+    if (request.method === 'GET' && url.pathname === '/v1/exploration/public-reading') {
+      const requested=url.searchParams.get('page')??'1';
+      if(!['1','2','3'].includes(requested))throw new Error('公开候选页码无效。');
+      return json(response, 200, await searchPublicReading(undefined,undefined,Number(requested)));
+    }
     if (request.method === 'POST' && url.pathname === '/v1/projects/discover') return json(response, 200, await searchProjects(await readJson(request), options.explorationTransport));
     if (request.method === 'POST' && url.pathname === '/v1/exploration/evidence') return json(response,200,await enrichExploration(await readJson(request)));
     if (request.method === 'GET' && url.pathname === '/v1/exploration/x/status') return json(response,200,await xDiscovery.status());

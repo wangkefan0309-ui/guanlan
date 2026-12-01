@@ -897,7 +897,5 @@
   "1 最高，4 最低，用于来讯和拾遗排序。": "1 is highest and 4 lowest. Applies to source-based ordering.",
   "使用默认": "Use default",
   "按关键词略过 {0} 项": "Skipped {0} by keyword",
-  "移除来源": "Remove source",
-  "移除这个来源并停止后续抓取，已收录材料保留在资料库。": "Remove this source and stop future checks. Saved items remain in your library.",
   "显示 {0} 个来源的 {1} 项内容，每个来源先展示最多 {2} 项": "{1} items from {0} sources, showing up to {2} per source"
 }

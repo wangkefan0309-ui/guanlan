@@ -50,8 +50,14 @@ it('一次模型回答交付五段人话报告，重启时只补保存并核对�
   });
   await expect(new ProjectReportLibrary(store, '阅读库', () => now).generate(options, search, answer)).rejects.toThrow('索引写入失败');
   fail = false;
-  const reopened = new ProjectReportLibrary(store, '阅读库', () => now);
-  expect((await reopened.generate(options, search, answer))?.report?.quote).toBe(quote);
+  const tomorrow=new Date(now.getTime()+86_400_000);
+  const reopened = new ProjectReportLibrary(store, '阅读库', () => tomorrow);
+  const nextSearch=vi.fn(async (exclude:string[])=>{
+    expect(exclude).toContain(project.full_name);
+    return {warnings:[],candidates:[]};
+  });
+  await expect(reopened.generate(options,nextSearch,answer)).rejects.toThrow('近期项目');
+  expect((await reopened.read('2026-12-01'))?.report?.quote).toBe(quote);
   expect((await reopened.read('2026-12-01'))?.status).toBe('completed');
   expect(search).toHaveBeenCalledTimes(1);
   expect(answer).toHaveBeenCalledTimes(1);

@@ -111,13 +111,14 @@ it.each(['vault','external'] as const)('配置 %s 知识库，核验当前字幕
     capturedAt:'2026-12-01T12:00:00Z', coverage:'partial', body:text, original:{extension:'srt',base64:Buffer.from(text).toString('base64')} });
   const corpus=[path.join(vaultPath,'Library')], requested=placement==='external'?path.join(sandbox,'My Wiki'):'Notes/观澜';
   const target=await wikiTarget(vaultPath,'.obsidian',requested,corpus);
-  const shelf=new WikiFolder(target), destination=new DirectoryStore(target.basePath);
+  const shelf=new WikiFolder(target,vaultPath), destination=new DirectoryStore(target.basePath);
+  await shelf.connect(true);
   const pipeline=new KnowledgePipeline(vault,library.root,undefined,{taskFiles:vault,language:()=> 'zh',wikiFiles:async where=>{
     expect(where).toBe(target.location);return shelf;
   }});
   const receipt=await pipeline.prepare(item,target);
   const task=(await vault.read(receipt.taskPath))!;
-  const stage=placement==='external'?portableWikiStagingRoot(receipt.taskPath):target.location;
+  const stage=portableWikiStagingRoot(receipt.taskPath);
   expect(task).toContain(stage);
   expect(task).toContain('第一次用术语时用一句家常话解释');
   await pipeline.markSubmitted(item);
@@ -129,12 +130,10 @@ it.each(['vault','external'] as const)('配置 %s 知识库，核验当前字幕
   await vault.writeBinary(stage+'/'+raw,(await vault.readBinary(receipt.referencePath!))!);
   await vault.write(stage+'/'+reader,note);
   await vault.write(stage+'/'+agent,JSON.stringify(dossier));
-  if(placement==='external'){
-    expect((await pipeline.status(item,vault)).outputs).toEqual([]);
-    expect(await shelf.readBinary(raw)).toBeNull();
-    await pipeline.chooseMode(item,'direct-wiki');
-    await pipeline.markWikiSubmitted(item);
-  }
+  expect((await pipeline.status(item,vault)).outputs).toEqual([]);
+  expect(await shelf.readBinary(raw)).toBeNull();
+  await pipeline.chooseMode(item,'direct-wiki');
+  await pipeline.markWikiSubmitted(item);
   expect((await pipeline.status(item,vault)).issue).toContain('时间码');
   evidence.timestamp='00:00:05';await vault.write(stage+'/'+agent,JSON.stringify(dossier));
   if(placement==='external'){
@@ -146,10 +145,18 @@ it.each(['vault','external'] as const)('配置 %s 知识库，核验当前字幕
   }
   expect(await pipeline.status(item,vault)).toMatchObject({label:'Wiki 已归纳',outputs:[reader,agent],topics:['学习方法']});
   expect(await destination.read(reader)).toBe(note);
+  const groups=await fs.readdir(path.join(target.basePath,'wiki','topics'));
+  const topicEntries=await fs.readdir(path.join(target.basePath,'wiki','topics',groups[0]!));
+  const topicNote=await fs.readFile(path.join(target.basePath,'wiki','topics',groups[0]!,topicEntries[0]!),'utf8');
+  expect(topicNote).toContain(reader.split('/').at(-1));
   const other=await wikiTarget(vaultPath,'.obsidian','New Wiki',corpus);
   expect((await pipeline.prepare(item,other)).wikiLocation).toBe(target.location);
   await expect(wikiTarget(vaultPath,'.obsidian','Library/Shared',corpus)).rejects.toThrow();
   await expect(wikiTarget(vaultPath,'.obsidian','../Outside',corpus)).rejects.toThrow();
+  await fs.rename(target.basePath,target.basePath+'-moved');
+  await expect(shelf.connect(false)).rejects.toThrow('原知识库不可用');
+  expect((await pipeline.status(item,vault)).issue).toContain('原知识库不可用');
+  await expect(fs.stat(target.basePath)).rejects.toMatchObject({code:'ENOENT'});
 });
 
 it('从旧语料库复制索引与接续，核对原件和旧引用，保留实际修改过的提取稿', async () => {
@@ -161,7 +168,7 @@ it('从旧语料库复制索引与接续，核对原件和旧引用，保留实�
   const receipt=await pipeline.prepare(item);
   await vault.write(receipt.textPath,'这是用户编辑过的版本。');
   const archive=new DiskArchive(vaultPath,archivePath,'Library',undefined,old.root);
-  const copied=await copyVaultCorpus(vaultPath,old.root,archive);
+  const copied=await copyVaultCorpus(vaultPath,old.root,archive,true);
   expect(copied).toMatchObject({versions:1,recovered:1});
   const restored=new ReadingLibrary(archive,archive.root);
   expect((await restored.list())[0]).toMatchObject({path:item.path,version:item.version,position:'第二条'});
@@ -169,9 +176,12 @@ it('从旧语料库复制索引与接续，核对原件和旧引用，保留实�
   expect(await vault.read(receipt.textPath)).toBe('这是用户编辑过的版本。');
   const folder=path.dirname(archive.location('Library/迁移保留/snapshot.md'));
   expect(await fs.readFile(path.join(folder,(await fs.readdir(folder))[0]!),'utf8')).toBe('这是用户编辑过的版本。');
-  expect(await copyVaultCorpus(vaultPath,old.root,archive)).toEqual(copied);
+  expect(await copyVaultCorpus(vaultPath,old.root,archive,false)).toEqual(copied);
   await expect(new DiskArchive(vaultPath,archivePath,'Library').connect(false)).rejects.toThrow();
   await expect(new DiskArchive(vaultPath,archivePath,'Library',undefined,old.root).connect(false)).resolves.toBeUndefined();
+  await fs.rename(archivePath,archivePath+'-moved');
+  await expect(copyVaultCorpus(vaultPath,old.root,archive,false)).rejects.toThrow('Archive unavailable');
+  await expect(fs.stat(archivePath)).rejects.toMatchObject({code:'ENOENT'});
 });
 
 describe('External corpus on disk', () => {

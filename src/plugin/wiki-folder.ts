@@ -1,5 +1,6 @@
 import path from 'node:path';
 import { promises as fs } from 'node:fs';
+import { createHash } from 'node:crypto';
 import { checkReadingPath } from '../core/model';
 import { storageRoot } from '../core/storage';
 import type { WikiTarget } from '../core/portable-wiki';
@@ -14,13 +15,37 @@ export async function wikiTarget(vault: string, configDir: string, input: string
   if (!relative && target.split(path.sep).slice(1).some(part => !part || /^\.(?:obsidian|git)$/i.test(part) || /[<>:"|?*]/.test(part) || /[. ]$/.test(part))) throw new Error('知识库路径包含不允许的目录名称');
   if (corpora.some(root => contains(root,target) || contains(target,root))) throw new Error('知识库与阅读语料库需要各自独立的目录');
   await safeChain(target);
+  for(let parent=target;parent!==path.parse(parent).root;parent=path.dirname(parent)) {
+    if(await inspect(path.join(parent,'.guanlan-archive.json')))throw new Error('知识库与阅读语料库需要各自独立的目录');
+  }
   const item = await inspect(target);
   if (item && !item.isDirectory()) throw new Error('知识库路径已被同名文件占用');
   return { location:relative || target, basePath:target, external:!relative };
 }
 
 export class WikiFolder {
-  constructor(readonly target: WikiTarget) {}
+  private readonly marker: string;
+  private readonly identity: string;
+  constructor(readonly target: WikiTarget, vault: string, private readonly writeGuard = () => {}) {
+    this.marker=path.join(target.basePath,'.guanlan-wiki.json');
+    const key=JSON.stringify([path.resolve(vault),target.basePath]);
+    this.identity=JSON.stringify({schema:1,owner:createHash('sha256').update(process.platform==='win32'?key.toLowerCase():key).digest('hex')});
+  }
+  async connect(allowNew: boolean) {
+    await safeChain(this.marker);
+    if(allowNew&&!await inspect(this.marker)) {
+      await fs.mkdir(this.target.basePath,{recursive:true});
+      await safeChain(this.marker);
+      try { await writeAtomicFile(this.marker,Buffer.from(this.identity),true); }
+      catch (error) { if((error as NodeJS.ErrnoException).code!=='EEXIST')throw error; }
+    }
+    await this.checkOwner();
+  }
+  private async checkOwner() {
+    await safeChain(this.marker);
+    const marker=await inspect(this.marker);
+    if(!marker?.isFile()||marker.size>300||await fs.readFile(this.marker,'utf8')!==this.identity)throw new Error('原知识库不可用，请恢复原目录，或为新任务选择独立目录');
+  }
   location(file: string) {
     checkReadingPath('Wiki', 'Wiki/' + file);
     const target=path.resolve(this.target.basePath,...file.split('/'));
@@ -28,6 +53,7 @@ export class WikiFolder {
     return target;
   }
   async readBinary(file:string) {
+    await this.checkOwner();
     const target=this.location(file);
     await safeChain(target);
     const entry=await inspect(target);
@@ -37,10 +63,19 @@ export class WikiFolder {
   }
 
   async writeBinary(file:string, bytes:Uint8Array) {
+    this.writeGuard();
+    await this.checkOwner();
     const target = this.location(file);
+    let folder=this.target.basePath;
+    for(const part of file.split('/').slice(0,-1)) {
+      folder=path.join(folder,part);
+      try { await fs.mkdir(folder); }
+      catch(error) { if((error as NodeJS.ErrnoException).code!=='EEXIST')throw error; }
+      await safeChain(folder);
+    }
     await safeChain(target);
-    await fs.mkdir(path.dirname(target),{recursive:true});
-    await safeChain(target);
+    await this.checkOwner();
+    this.writeGuard();
     await writeAtomicFile(target,bytes,true);
   }
 }
