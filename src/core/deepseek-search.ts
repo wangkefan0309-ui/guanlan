@@ -5,18 +5,21 @@ import { searchResultSchema, type ExplorationCandidate, type ExplorationSearchRe
 import { discoveryTopicIds, discoveryTopicsSchema, topicName, type DiscoveryTopic } from './discovery-topics';
 import { asList, asRecord } from './structured';
 
-export function deepseekSearchRequest(queries: string[], goals: string, model: string, now=new Date(), topics:DiscoveryTopic[]=[...discoveryTopicIds]) {
+export function deepseekSearchRequest(queries: string[], goals: string, model: string, now=new Date(), topics:DiscoveryTopic[]=[...discoveryTopicIds], language: 'en' | 'zh' = 'zh') {
   const enabled=discoveryTopicsSchema.parse(topics);
   const offset=Math.floor(Date.parse(`${beijingDate(now)}T00:00:00Z`)/86_400_000)%enabled.length;
   const ordered=[...enabled.slice(offset),...enabled.slice(0,offset)];
   const groups=Array.from({length:Math.min(3,enabled.length)},()=>[] as DiscoveryTopic[]);
   ordered.forEach((topic,index)=>groups[index%groups.length]!.push(topic));
   const directions=groups.map((group,index)=>`第${index+1}次重点方向：${group.map(topicName).join('、')}`).join('；');
+  const sourcePreference = language === 'en'
+    ? 'Prefer English-language originals. Include strong sources in other languages when relevant. Keep titles and quoted excerpts in the original language.'
+    : '中文优先，兼顾国内文章、B站、YouTube、播客和可公开检索的讨论。';
   return {
     model, max_tokens: 7000, stream: false,
     tools: [{type:'web_search_20250305',name:'web_search',max_uses:3}],
     system: '你是个人信息发现助手。必须使用web_search取得真实网页，不能凭记忆列链接。关注近期具体文章、长视频和播客，优先原作者发布的完整作品；同时寻找讨论该作品的独立线索。按用户兴趣召回而非泛泛的词语定义或工具导航。保留真实URL，用API引用标注搜到的证据。最多三次搜索，搜索不足时如实说明。不要进行投资建议或把流量等同质量。',
-    messages: [{role:'user',content:`今天是${beijingDate(now)}。兴趣与起点：${goals}。补充方向：${queries.join('；')}。开启板块：${enabled.map(topicName).join('、')}。请搜索近7天值得关注的具体内容。每条关联任一开启板块即可，不要把这些词串成必须全部命中的检索条件。本日检索安排：${directions}。这些是分组覆盖方向，每组可用OR或宽主题改写成可检索的词，不能将组内各词当必须同时出现；优先较少覆盖的方向。中文优先，兼顾国内文章、B站、YouTube、播客和可公开检索的讨论。你可以改写检索词，不要求用户先指定作者或节目名。给出最多二十四个候选，用检索引用说明内容与相关讨论；找不到原始完整节目则标注，不以剪辑或转载冒充原片。不要只给GitHub项目。`}],
+    messages: [{role:'user',content:`今天是${beijingDate(now)}。兴趣与起点：${goals}。补充方向：${queries.join('；')}。开启板块：${enabled.map(topicName).join('、')}。请搜索近7天值得关注的具体内容。每条关联任一开启板块即可，不要把这些词串成必须全部命中的检索条件。本日检索安排：${directions}。这些是分组覆盖方向，每组可用OR或宽主题改写成可检索的词，不能将组内各词当必须同时出现；优先较少覆盖的方向。${sourcePreference}你可以改写检索词，不要求用户先指定作者或节目名。给出最多二十四个候选，用检索引用说明内容与相关讨论；找不到原始完整节目则标注，不以剪辑或转载冒充原片。不要只给GitHub项目。`}],
   };
 }
 const responseSchema=z.object({

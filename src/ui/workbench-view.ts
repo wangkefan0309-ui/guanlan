@@ -221,7 +221,7 @@ export class Workbench {
     }
   }
   dispose() { this.disposed = true; ++this.generation;this.root.removeEventListener('pointerdown',this.holdPointer,true);this.root.removeEventListener('keydown',this.cancelDelete);window.removeEventListener('pointerup',this.releasePointer,true);window.removeEventListener('pointercancel',this.releasePointer,true);this.root.replaceChildren(); }
-  private error(error: unknown) { return error instanceof Error ? error.message : uiText("操作失败，请检查连接或本地文件"); }
+  private error(error: unknown) { return error instanceof Error ? uiText(error.message) : uiText("操作失败，请检查连接或本地文件"); }
   private snapshot() {
     const picks = this.dailyPlan.picks.map(({ item, ...pick }) => ({ ...pick, item: readingItemSnapshot(item) }));
     const exploration = this.exploration.map(recommendation => {
@@ -436,7 +436,7 @@ export class Workbench {
   private chooseUpdateDay(day:string,key?:string){
     if(!validDay(day)||day>beijingDate())return;this.updateDate=day;this.followingToday=day===beijingDate();this.updateCalendar.open=false;this.selected=key??null;
     if(key){const item=this.items.find(item=>itemKey(item)===key);if(item)this.expandedSources.add(`${day}:${updateSourceId(item,this.host.sources)}`);}
-    this.updateFilter='all';this.query='';this.category='';this.source='';this.renderedSnapshot='';void this.refresh().then(()=>{this.root.scrollTop=0;this.root.querySelector<HTMLButtonElement>('[data-focus-key="calendar:更新日期"]')?.focus({preventScroll:true});});
+    this.updateFilter='all';this.query='';this.category='';this.source='';this.renderedSnapshot='';void this.refresh().then(()=>{this.root.scrollTop=0;this.root.querySelector<HTMLButtonElement>('.sw-date-pages .sw-calendar-trigger')?.focus({preventScroll:true});});
   }
   private renderDates(main:HTMLElement){
     const today=beijingDate(),days=archiveDays(this.items,this.host.sources,this.host.collectionStartedAt),updates=this.updates();
@@ -612,7 +612,7 @@ export class Workbench {
     if (pick) card.append(el('p', 'sw-pick-reason', uiText("选读理由 · {0}", pick.reason)));
     if (this.page === 'history') {
       const reference = this.historyArchive.days.find(day => day.date === this.historyDate)?.picks.find(pick => pick.id === item.id);
-      if (reference) card.append(el('p', 'sw-pick-reason', uiText("精选理由 · {0}", reference.reason)));
+      if (reference) card.append(el('p', 'sw-pick-reason', uiText("精选理由 · {0}", uiText(reference.reason))));
     }
     const guide = pick?.review?.guide ?? item.guide;
     const excerpt = previewText(guide || item.body);
@@ -622,7 +622,7 @@ export class Workbench {
     const status = this.knowledge.get(key);
     if (status) card.append(el('p', `sw-knowledge-label ${knowledgeLane(status) === 'issue' ? 'is-error' : ''}`, uiText(status.label)));
     if (this.page === 'knowledge' && status?.topics?.length) card.append(el('small','sw-muted',status.topics.join(' · ')));
-    const footer = el('div', 'sw-card-footer'); footer.append(el('span', '', item.source), el('span', 'sw-chip', video ? uiText("视频 · 未取得文字稿") : isVideoMaterial(item)?uiText("视频 · 已有文字稿"):uiText(coverageLabels[item.coverage])), el('span', '', uiText(progressLabels[item.progress])));
+    const footer = el('div', 'sw-card-footer'); footer.append(el('span', '', item.url ? item.source : uiText(item.source)), el('span', 'sw-chip', video ? uiText("视频 · 未取得文字稿") : isVideoMaterial(item)?uiText("视频 · 已有文字稿"):uiText(coverageLabels[item.coverage])), el('span', '', uiText(progressLabels[item.progress])));
     if (!video && item.coverage !== 'metadata') footer.append(el('span', '', uiText("正文约 {0} 分钟", estimateMinutes(item.body))));
     if (this.latestVersions.get(item.id) !== item.version) footer.append(el('span', 'sw-chip', uiText("历史版本")));
     card.append(footer);
@@ -650,7 +650,7 @@ export class Workbench {
     const key = itemKey(item), draftKey = `${library.root}:${key}`, video = isVideoLink(item), status = this.knowledge.get(key);
     detail.dataset.itemKey=key;
     const top = el('div', 'sw-detail-top'); top.append(el('span', 'sw-section-label', uiText("材料详情")), button(uiText("返回列表"), close, 'sw-text-button')); detail.append(top);
-    detail.append(el('h2', '', item.title), el('p', 'sw-detail-source', `${item.source} · ${video ? uiText("视频链接") : uiText(coverageLabels[item.coverage])}`));
+    detail.append(el('h2', '', item.title), el('p', 'sw-detail-source', `${item.url ? item.source : uiText(item.source)} · ${video ? uiText("视频链接") : uiText(coverageLabels[item.coverage])}`));
     if (this.page === 'library' && this.readingFilter === 'trash') {
       detail.append(el('p', 'sw-muted', uiText("已移入回收站，全部版本、正文批注和原件保留；恢复后可继续阅读。")), this.operation(uiText("恢复这篇材料"), async () => uiText("已恢复 {0} 篇材料", await library.restoreItems([item.id]))));
       return;
@@ -705,7 +705,7 @@ export class Workbench {
     if (video && item.url && this.host.collectTranscript) provenance.append(this.operation(uiText("取得视频文字稿"), () => this.host.collectTranscript!(item.url!, item.topic, library), '', 'sw-button sw-full'));
     const review = this.dailyPlan.picks.find(p => itemKey(p.item) === key)?.review;
     if (review) provenance.append(el('p', '', uiText("导读依据 · {0}", review.quote)));
-    for (const gap of item.gaps) provenance.append(el('p', 'sw-gap', gap));
+    for (const gap of item.gaps) provenance.append(el('p', 'sw-gap', uiText(gap)));
     provenance.append(el('small', 'sw-muted', uiText("本地收录于 {0}", new Date(item.capturedAt).toLocaleString(readerLanguage(), { timeZone: 'Asia/Shanghai' })))); detail.append(provenance);
     for (const conflict of this.conflicts.filter(c => c.includes(item.path))) detail.append(el('p', 'sw-alert', conflict));
     const recovery = this.details(uiText("接续记录与恢复"), `recovery:${draftKey}`);
@@ -825,7 +825,7 @@ export class Workbench {
   private renderExploration(main: HTMLElement) {
     const today=beijingDate(),dated=this.exploration.filter(item=>item.run.date===this.explorationDate),day=this.explorationDays.find(day=>day.date===this.explorationDate);
     const dates=[...new Set([today,...this.explorationDays.map(day=>day.date),...this.exploration.map(item=>item.run.date)])].filter(validDay).filter(date=>date<=today).sort().reverse(),min=dates.at(-1)??today;
-    const choose=(date:string)=>{if(!validDay(date)||date<min||date>today)return;this.explorationDate=date;this.followingExploreToday=date===today;this.explorationCalendar.open=false;this.explorationSection='';this.renderedSnapshot='';this.render();this.root.scrollTop=0;this.root.querySelector<HTMLButtonElement>('[data-focus-key="calendar:推荐日期"]')?.focus({preventScroll:true});};
+    const choose=(date:string)=>{if(!validDay(date)||date<min||date>today)return;this.explorationDate=date;this.followingExploreToday=date===today;this.explorationCalendar.open=false;this.explorationSection='';this.renderedSnapshot='';this.render();this.root.scrollTop=0;this.root.querySelector<HTMLButtonElement>('.sw-date-pages .sw-calendar-trigger')?.focus({preventScroll:true});};
     const datesPanel=el('section','sw-date-pages');datesPanel.setAttribute('aria-label',uiText("按日期查看推荐"));const bar=el('div','sw-date-bar'),title=el('div');title.append(el('small','sw-date-year',uiText("{0} 年 · 推荐生成日期", this.explorationDate.slice(0,4))),el('h2','',dateTitle(this.explorationDate,today)),el('p','sw-muted',uiText("{0} 项已保存推荐 · 原内容发布日期在卡片内单独标明", dated.length)));
     bar.append(title,dateCalendar({date:this.explorationDate,today,min,label:uiText("推荐日期"),state:this.explorationCalendar,counts:new Map(dates.map(date=>[date,this.exploration.filter(item=>item.run.date===date).length])),choose}));datesPanel.append(bar);
     const dateActions=el('div','sw-date-links'),previous=button(uiText("前一天"),()=>choose(shiftDay(this.explorationDate,-1))),next=button(uiText("后一天"),()=>choose(shiftDay(this.explorationDate,1)));previous.disabled=this.explorationDate<=min;next.disabled=this.explorationDate>=today;dateActions.append(previous,next);if(this.explorationDate!==today)dateActions.append(button(uiText("回到今天"),()=>choose(today),'sw-button sw-primary'));datesPanel.append(dateActions);main.append(datesPanel);
@@ -842,7 +842,12 @@ export class Workbench {
       if (this.host.enableDailyRecommendations) summary.append(this.operation(uiText('开启每日推荐'), () => this.host.enableDailyRecommendations!()));
     } else if (this.host.autoExplorationEnabled) summary.append(el('p', 'sw-muted', uiText("每日自动推荐已开启 · Obsidian 运行时检查，恢复后补查当天")));
     if(day?.unranked?.length){const saved=this.details(uiText('本批已抓取的候选，模型尚未评分'), 'discovery-unranked');for(const item of day.unranked)saved.append(button(item.title,()=>this.host.openOriginal(item.url)));summary.append(saved);}
-    if(day?.error)summary.append(el('p','sw-gap',day.error));if(day?.warnings.length){const warnings=this.details(uiText("本次检索的 {0} 条说明", day.warnings.length),`explore-warnings:${this.explorationDate}`);for(const warning of day.warnings)warnings.append(el('p','sw-muted',warning));summary.append(warnings);}
+    if (day?.error) summary.append(el('p', 'sw-gap', uiText(day.error)));
+    if (day?.warnings.length) {
+      const warnings = this.details(uiText("本次检索的 {0} 条说明", day.warnings.length), `explore-warnings:${this.explorationDate}`);
+      for (const warning of day.warnings) warnings.append(el('p', 'sw-muted', uiText(warning)));
+      summary.append(warnings);
+    }
     if(this.explorationDate===today&&this.host.explorationSummary&&this.host.explorationSummary!==day?.summary)summary.append(el('p','sw-muted',this.host.explorationSummary));
     if (day?.path || day?.legacyXPath || day?.legacyRunPath || day?.supplementPaths?.length) {
       const notes = this.details(uiText('推荐笔记'), 'discovery-notes:' + this.explorationDate);

@@ -2,14 +2,13 @@
   <img src="docs/assets/guanlan-radar.svg" alt="" width="84" height="84">
 </p>
 
-<h1 align="center">Guanlan Reader · An Obsidian workbench for following and reading sources</h1>
+<h1 align="center">Guanlan Reader for Obsidian</h1>
 
-<p align="center">Bring the updates you follow, your reading picks, and your notes together in Obsidian. Work with your AI agent to turn what you learn into a personal knowledge base.</p>
+<p align="center">Save articles, notes and transcripts, then pick up where you left off.</p>
 
 <p align="center">
   <img src="https://img.shields.io/badge/version-v0.24.0-31595b" alt="Version: v0.24.0">
   <img src="https://img.shields.io/badge/Obsidian-desktop%201.13%2B-7454aa" alt="Obsidian: Desktop ≥ 1.13">
-  <img src="https://img.shields.io/badge/Node.js-22.13%2B-446844" alt="Node.js: ≥ 22.13">
 </p>
 
 <p align="center">
@@ -18,23 +17,23 @@
 
 ---
 
-Guanlan is an Obsidian plugin that brings together updates from WeChat Official Accounts, YouTube, Bilibili, and other RSS feeds. Open one workbench to see what the creators you follow have published, pick a few things to read, or find something you saved earlier. **When you finish reading, send the article straight to your AI agent in Obsidian with the one-click Claudian handoff.**
+## Start with a file
 
-**Try it locally:** Open **Library → Add material → Import file** and choose a Markdown file. Reading, local Markdown or subtitle imports, and reading progress need no account, model, or material service. [What connects to the network, what is sent, and what may cost money](docs/data-and-network.md).
+1. Search for **Guanlan Reader** in Obsidian’s Community plugins. Install and enable it, then select the radar icon. [Community directory](https://community.obsidian.md/plugins/source-workbench) · [GitHub downloads](https://github.com/wangkefan0309-ui/guanlan/releases)
+2. Open **Library → Add material → Import file** and choose a Markdown, SRT or VTT file. These formats and reading progress work offline.
+3. Open the item, set your reading progress and return to it from **Library**. Change the interface language in **Settings → Library and storage**.
 
-**Optional connections:** The separately run service fetches the sites and feeds you configure. AI features use your configured provider (DeepSeek by default); search may also use Tavily or X. Some feeds, search and model services may require an account or payment. Local import reads the file you select, including files outside the Vault. Claudian handoff is optional and sends only the selected material and task context to Claudian.
+![Discover in the English interface on Obsidian desktop](docs/assets/reader-english.png)
 
-## Using Guanlan Reader 0.24
+## What you can connect
 
-![Today in Guanlan Reader, English interface in a local test vault](docs/assets/reader-english.png)
-
-Open **Today** for updates, discovery, older unread items and a project breakdown. Open **Sources** to follow an account and **Library** to continue reading or revisit Wiki handoffs. Choose English or 简体中文 in Settings → Library and storage.
+**Today** contains Updates, Discover, Rediscover and Project Lens. **Sources** holds subscriptions and collection receipts. **Library** holds saved material and Wiki handoffs.
 
 Set the **Corpus path** and **Wiki path** separately under Library and storage. Enter a path relative to your vault or an absolute path to a dedicated folder. Guanlan keeps its own index for originals, extracted text, reading progress and discovery receipts. **Copy and switch** verifies a copy of an existing in-vault corpus before switching to it and keeps the original available for rollback.
 
 **Follow a source.** In Sources → Add source, choose Bluesky, Mastodon, PeerTube, Newsletter/Substack or Podcast RSS and verify its public profile or feed. The collector also supports WeChat RSS, YouTube, Bilibili and ordinary RSS/Atom. Video and podcast descriptions have their own coverage label. The collector computer needs network access to each host. Source receipts show when the collector checked, how many items it saved, and when it will retry. The sync result reports the separate transfer to your reading library.
 
-**Discover** picks 12 items a day by default from public sites and X when connected. Set a target from 11 to 30 and choose areas of interest. When sources come up short, the workbench shows the gap and looks for more public candidates. **Project Lens** produces one report a day, with a link, source excerpt, a practical use and something to try in your own projects.
+**Discover** looks for 12 items a day by default. Set a target from 11 to 30 and choose topics. It reports any shortfall when the available public sources fall short. Add X if you want it included. **Project Lens** can generate one report a day with a project link, a README quote and ideas for using or learning from it. Discover’s public feeds and Project Lens require material service **0.24.0 or later**. Project Lens also needs a model. Daily pages use Beijing time (UTC+8). [Data and model use](docs/data-and-network.md)
 
 **Read with Claudian.** After you hand off an item, the chosen Wiki holds a source manifest, a plain-language reader note and a dossier with quotes. You can find the verified results by topic in the workbench. Existing fanos-raw users can leave the Wiki path blank to keep their established workflow. [Knowledge handoff](docs/knowledge-integration.md)
 
@@ -146,9 +145,9 @@ Retry network failures according to type and recover model work from the first r
 
 ## Quick start
 
-Once listed, look for **Guanlan** in Obsidian's Community plugins. For manual installation, see [GitHub Releases](https://github.com/wangkefan0309-ui/guanlan/releases) or build from source. Set up the material service separately when you want subscriptions or web imports.
+Find **Guanlan Reader** in Obsidian’s Community plugins. That panel also checks for updates. For manual installation, use the three files attached to a GitHub release. [GitHub Releases](https://github.com/wangkefan0309-ui/guanlan/releases)
 
-You need **Obsidian desktop 1.13.0 or later**. Building from source and running the material service require **Node.js 22.13 or later**. The examples use Windows, the environment verified for the login startup controller, the bundled RSSHub setup scripts, and free X setup.
+Use **Obsidian desktop 1.13.0 or later**. Running the paired material service or building from source requires **Node.js 22.13 or later**. The desktop walkthrough and the background collector, RSSHub and free X setup examples were verified on Windows.
 
 1. For manual installation, download `manifest.json`, `main.js`, and `styles.css` from the GitHub release. To build the files from source, run these commands in the repository.
 

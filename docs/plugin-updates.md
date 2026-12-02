@@ -1,8 +1,8 @@
 # 安装与更新观澜
 
-社区目录上架后，在 Obsidian 的第三方插件页面搜索 **Guanlan**，安装并启用。日后在同一页面检查并安装更新。
+在 Obsidian 第三方插件页面搜索 **Guanlan Reader**。安装、启用及检查更新都在这里。 [社区条目](https://community.obsidian.md/plugins/source-workbench)
 
-从 GitHub 手动安装时，在当前 Vault 的插件配置目录下创建或复用 `source-workbench`，复制 Release 的 `main.js`、`manifest.json` 和 `styles.css`。替换已有安装前先保存草稿并禁用插件；完成后重新启用。保留原有 `data.json` 与阅读目录。文件夹名仍为 `source-workbench`，因此从早期手装版本升级时无需新建插件实例或迁移阅读资料。如果旧版签名更新中断，先在旧版完成恢复再更换程序。
+从 GitHub 手动安装时，在当前 Vault 的插件配置目录下创建或复用 `source-workbench`，复制同一 Release 的 `main.js`、`manifest.json` 和 `styles.css`。替换已有安装前先保存草稿并禁用插件，再备份旧程序、`data.json`、活动语料和 Wiki。更新完成后重新启用。回退时配套恢复旧程序与同批数据备份。如果旧版签名更新中断，先在旧版完成恢复再更换程序。
 
 材料服务是可选的独立进程。更换插件不会升级服务和服务账本；服务的升级与备份见[运维说明](operator-runbook.md)。社区版通过 Obsidian 分发，没有旧手装版本中的内置更新器。
 

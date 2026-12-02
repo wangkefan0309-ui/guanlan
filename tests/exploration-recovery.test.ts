@@ -166,3 +166,33 @@ it('补齐前筛去每页已经收录的材料，后面的可用候选不会被�
   expect(result?.selected).toHaveLength(11);
   expect(result?.search?.candidates.every(candidate=>!known.includes(candidate.url))).toBe(true);
 });
+
+it('a public refill before midnight does not block the next Beijing day', async () => {
+  const files = new Files();
+  let clock = new Date('2026-10-19T15:59:00Z');
+  const library = new ExplorationLibrary(files, root, () => clock);
+  const options: ExplorationOptions = { provider: 'public', queries: ['software'], goals: 'Learn a practical approach',
+    model: '', endpoint: '', maxItems: 11, sections: ['applied-tech'], dailyLanguage: 'en' };
+  const empty = { candidates: [], warnings: [], snapshots: [], credits: 0 };
+  let refills = 0;
+  const refill = async () => { refills++; return empty; };
+  await library.run(options, async () => empty, undefined);
+  await library.supplementDaily(refill, [], 'en', true);
+  clock = new Date('2026-10-19T16:01:00Z');
+  await library.run(options, async () => empty, undefined);
+  await library.supplementDaily(refill, [], 'en', true);
+  await library.supplementDaily(refill, [], 'en', true);
+  expect(refills).toBe(2);
+});
+
+it('keeps a saved English Discover note when the interface later switches to Chinese', async () => {
+  const files = new Files(), library = new ExplorationLibrary(files, root, () => now);
+  const options: ExplorationOptions = { provider: 'public', queries: ['software'], goals: 'Find a practical approach',
+    model: '', endpoint: '', maxItems: 12, sections: ['applied-tech'], dailyLanguage: 'en' };
+  const run = await library.run(options, async () => ({ candidates: [], warnings: [], snapshots: [], credits: 0 }), undefined);
+  const note = await files.read(run.path!);
+  expect(note).toContain('# 2026-10-19 · Discover');
+  const reopened = new ExplorationLibrary(files, root, () => now);
+  await reopened.run({ ...options, dailyLanguage: 'zh' }, async () => { throw new Error('Unexpected new search'); }, undefined);
+  expect(await files.read(run.path!)).toBe(note);
+});

@@ -52,9 +52,22 @@ export function restoreSettings(input: unknown): { settings: Settings; repaired:
   return { settings, repaired, migrated: ['modelUrl', 'model', 'modelKey'].some(key => Object.hasOwn(input, key)) };
 }
 export function dailyOptions(settings: Settings) { return dailyOptionsSchema.parse({ budgetMinutes: settings.dailyBudget, maxItems: settings.dailyMaxItems, goals: settings.learningGoals }); }
-export function settingsError(error:unknown):string{
- if(error instanceof z.ZodError){const labels:Record<string,string>={directory:'阅读目录',serviceUrl:'材料服务地址',serviceToken:'材料服务令牌',guideUrl:'模型 API 地址',guideModel:'模型名称',guideKey:'模型 Key',dailyBudget:'每日阅读预算',dailyMaxItems:'每日材料上限',dailyAiLimit:'每日 AI 批次上限',syncIntervalMinutes:'自动同步间隔',learningGoals:'学习目标',discoveryTopics:'发现板块',explorationMaxItems:'远眺每日条数',searchKey:'搜索 Key',socialDataKey:'SocialData Key'};return [...new Set(error.issues.map(i=>labels[String(i.path[0])]??'配置内容'))].join('、')+'无效，请按设置项说明填写；配置未保存';}
- return error instanceof Error?error.message:'配置未保存';
+export function settingsError(error: unknown, translate: (key: string) => string = key => key): string {
+  if (error instanceof z.ZodError) {
+    const labels: Record<string, string> = {
+      directory: '阅读目录', archiveDirectory: '语料库路径', wikiLocation: '知识库路径', interfaceLanguage: '界面语言',
+      serviceUrl: '材料服务地址', serviceToken: '材料服务令牌', guideUrl: '轻处理模型 API 基础地址', guideModel: '轻处理模型名称',
+      guideKey: '轻处理模型 API Key', dailyBudget: '每日正文阅读预算', dailyMaxItems: '每日主要材料上限',
+      dailyAiLimit: '每日 AI 批次上限', syncIntervalMinutes: '自动同步间隔', learningGoals: '学习目标与起点',
+      discoveryTopics: '远眺主题', explorationMaxItems: '远眺每日条数', searchQueries: '探索关键词',
+      explorationGoals: '探索兴趣与内容偏好', searchKey: '搜索 API Key', socialDataKey: 'SocialData API Key',
+      projectInterests: '想看哪些项目', historyMaxItems: '每日拾遗条数', historyPreferences: '拾遗设置',
+      updatesPreferences: '来讯设置', xProfile: 'X 兴趣组',
+    };
+    const fields = [...new Set(error.issues.map(issue => translate(labels[String(issue.path[0])] ?? '设置项')))].join(translate('、'));
+    return translate('请检查以下设置项并重试。配置未保存。{0}').replace('{0}', () => fields);
+  }
+  return translate(error instanceof Error ? error.message : '配置未保存');
 }
 export async function withTimeout<T>(work: Promise<T>, milliseconds: number, message: string): Promise<T> {
   let timer: ReturnType<typeof setTimeout> | undefined;

@@ -116,7 +116,10 @@ export class DiskArchive implements FileStore {
     const file = await this.target(logical);
     try { return await fs.readFile(file); } catch (error) { if (missing(error)) return null; throw error; }
   }
-  async read(logical: string) { const bytes = await this.readBinary(logical); return bytes === null ? null : Buffer.from(bytes).toString('utf8'); }
+  async read(logical: string) {
+    const file = await this.target(logical);
+    try { return await fs.readFile(file, 'utf8'); } catch (error) { if (missing(error)) return null; throw error; }
+  }
   private async save(logical:string, bytes:Uint8Array, expected?:string|null) {
     this.guard(); const target = await this.target(logical);
     await fs.mkdir(path.dirname(target),{recursive:true}); await safeChain(target); this.guard();
