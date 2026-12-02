@@ -176,8 +176,8 @@ def write_public_reference(original, root, workflow_dir, render_svg):
             if english else '绿色表示自动或规则步骤，金色表示用户操作或授权，紫色表示模型参与，蓝色表示保存，红色表示核验或保护。'
         )
         intro = (
-            'These diagrams describe the v0.22.5 design. Click through to the contracts for the behavior of each module. Default settings and optional paths are shown in the steps.'
-            if english else '七张图展示 v0.22.5 的设计。每一步旁边附有契约或源码，可核对输入、输出、留存文件和失败后的处理。'
+            'The seven diagrams below document the v0.22.5 design. For the current screens and workflow, see the project README or the [0.24.0 overview](readme-overview.svg).'
+            if english else '下方七张图记录 v0.22.5 的设计。当前入口和操作请看项目 README 或 [0.24.0 工作流总览](readme-overview.svg)。'
         )
         lines = [f'# {title}', '', f'{back} · {switch}', '', intro, '', legend, '',
                  ' · '.join(f'[{chart["title"]}](#{chart["id"]})' for chart in charts), '']

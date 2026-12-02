@@ -262,8 +262,10 @@ def render_svg(chart, *, public=False):
 
 if sys.argv[1:] == ['--public']:
     from public_reference import write_public_reference
+    from readme_overview import write_readme_overviews
 
     write_public_reference(charts, ROOT, OUT, render_svg)
+    write_readme_overviews(OUT)
     raise SystemExit(0)
 
 raise SystemExit('Usage: python docs/workflow/generate.py --public')
