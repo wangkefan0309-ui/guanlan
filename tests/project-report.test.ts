@@ -62,3 +62,18 @@ it('一次模型回答交付五段人话报告，重启时只补保存并核对�
   expect(search).toHaveBeenCalledTimes(1);
   expect(answer).toHaveBeenCalledTimes(1);
 });
+
+it('retries Project Lens on a new Beijing day after a source failure before midnight', async () => {
+  const store: FileStore = { async read() { return null; }, async write() {}, async readBinary() { return null; }, async writeBinary() {} };
+  let clock = new Date('2026-12-01T15:59:00Z');
+  const library = new ProjectReportLibrary(store, '阅读库', () => clock);
+  const options = { model: 'model', language: 'en' as const, interests: 'Software', automatic: true };
+  const search = vi.fn(async () => { throw new Error('Source unavailable'); });
+  const answer = vi.fn(async () => ({ content: '{}' }));
+  await expect(library.generate(options, search, answer)).rejects.toThrow('Source unavailable');
+  await expect(library.generate(options, search, answer)).resolves.toBeUndefined();
+  clock = new Date('2026-12-01T16:01:00Z');
+  await expect(library.generate(options, search, answer)).rejects.toThrow('Source unavailable');
+  expect(search).toHaveBeenCalledTimes(2);
+  expect(answer).not.toHaveBeenCalled();
+});

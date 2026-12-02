@@ -821,6 +821,8 @@
   "请先连接材料服务，远眺需要从公开网站取材。": "Connect the material service so Discover can read public sites.",
   "连接新版材料服务后可读取更多公开网站。": "Connect the updated material service to read more public sites.",
   "公开网站更新暂时无法读取。": "Public feeds are temporarily unavailable.",
+  "{0} 公开更新未读取": "Could not read public updates from {0}.",
+  "日期已切换，旧批次未发送。": "The date changed before this batch could be sent.",
   "当前材料服务没有公开站点接口，请检查连接地址或升级到 0.24.0 及以上。": "This material service has no public discovery endpoint. Check the connection address or upgrade the service to 0.24.0 or later.",
   "当前材料服务没有见微接口，请检查连接地址或升级到 0.24.0 及以上。": "This material service has no Project Lens endpoint. Check the connection address or upgrade the service to 0.24.0 or later.",
   "一次联网检索未返回可用结果，保留原回执": "One web search returned no usable results. Its receipt was kept.",

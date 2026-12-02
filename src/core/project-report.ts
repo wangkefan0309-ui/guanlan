@@ -81,7 +81,7 @@ export class ProjectReportLibrary {
   private queue: Promise<unknown> = Promise.resolve();
   private operations = 0;
   private pending?: { run: ProjectReportRun; started: string };
-  private lastUnavailable = -1;
+  private lastSearch?: { date: string; time: number };
   private readonly root: string;
   constructor(private files: FileStore, root: string, private now = () => new Date()) { this.root = readingRoot(root); }
   get pendingSave() { return !!this.pending; }
@@ -137,12 +137,12 @@ export class ProjectReportLibrary {
       const now = this.now(), date = beijingDate(now), path = this.path(date);
       const existing=await this.restore(date);
       if(existing)return existing;
-      if (options.automatic && now.getTime() - this.lastUnavailable < 3_600_000) return;
+      if (options.automatic && this.lastSearch?.date === date && now.getTime() - this.lastSearch.time < 3_600_000) return;
       const days = Array.from({ length: 21 }, (_, i) => beijingDate(new Date(now.getTime() - (i + 1) * 86_400_000)));
       const history=[];
       for(const day of days)history.push(await this.restore(day));
       const exclude = [...new Set(history.flatMap(run => run?.report ? [run.report.evidence.repository.toLowerCase()] : []))];
-      this.lastUnavailable = now.getTime();
+      this.lastSearch = { date, time: now.getTime() };
       const supply = projectSearchResult.parse(await search(exclude));
       const candidates = supply.candidates.filter(candidate => !exclude.includes(candidate.repository.toLowerCase()));
       if (!candidates.length) throw new Error(options.language === 'en' ? 'No recent project with a readable README was found.' : '目前还没找到有可读说明的近期项目。');

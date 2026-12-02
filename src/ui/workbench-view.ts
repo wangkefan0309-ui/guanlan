@@ -1,6 +1,6 @@
 import { outputPaths } from '../core/wiki-delivery';
 import { portableWikiPaths } from '../core/portable-wiki';
-import { readerLanguage,uiText } from '../ui/i18n';
+import { discoveryWarningText, readerLanguage, uiText } from '../ui/i18n';
 import { canonicalIdentity, coverageLabels, type ReadingItem } from '../core/model';
 import { estimateMinutes, type ReadingLibrary } from '../core/library';
 import { makeDailyPlan, itemKey, beijingDate } from '../core/daily';
@@ -845,7 +845,7 @@ export class Workbench {
     if (day?.error) summary.append(el('p', 'sw-gap', uiText(day.error)));
     if (day?.warnings.length) {
       const warnings = this.details(uiText("本次检索的 {0} 条说明", day.warnings.length), `explore-warnings:${this.explorationDate}`);
-      for (const warning of day.warnings) warnings.append(el('p', 'sw-muted', uiText(warning)));
+      for (const warning of day.warnings) warnings.append(el('p', 'sw-muted', discoveryWarningText(warning)));
       summary.append(warnings);
     }
     if(this.explorationDate===today&&this.host.explorationSummary&&this.host.explorationSummary!==day?.summary)summary.append(el('p','sw-muted',this.host.explorationSummary));

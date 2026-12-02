@@ -168,8 +168,6 @@ Use **Obsidian desktop 1.13.0 or later**. Running the paired material service or
 4. Go to **Sources → Add source**. Paste an RSS, Atom, or supported channel link, confirm the source and category, and add it. The built-in source entries are disabled examples with blank feeds.
 5. Choose **Sources → Check and sync**. Check the source receipt for what the collector saved and the sync result for what arrived in your library. You can also start by importing a local file from the Library.
 
-![The Add source dialog accepts a feed or channel URL](docs/screenshots/readme/add-source.png)
-
 In Add source, click **Verify source**, confirm the account or channel, and choose its name, category, and automatic check setting. Click **Add subscription** to save. An aggregated feed can be added as a general feed. Use an individual account URL to track one WeChat account.
 
 On Windows, you can start the service manually to try it out and configure it to run in the background when you sign in. For Bilibili feeds through RSSHub, follow the RSSHub setup guide to install its dependencies. If you run a manual instance alongside the background instance, give each its own service address and data directory. [RSSHub setup](docs/rsshub-runtime.md) · [Windows background collection](docs/local-automation.md) · [Service configuration](docs/operator-runbook.md)
@@ -221,101 +219,47 @@ The **material service process** needs a working network path to each provider. 
 
 ## Interface guide
 
-Screenshots show v0.22.5 in an isolated demo vault with example sources, notes, and recommendations. These historical screenshots show Chinese labels. The current interface also supports English.
+### Updates
 
-### 来讯 · Updates
+Use **Check and sync** to check due subscriptions and fetch saved material from the service. The calendar follows the source's publication date in Beijing time. **Today's Reading** uses your reading budget and available text. Connect a model in Settings if you want short AI guides.
 
-![Updates showing the calendar, subscriptions, and sync controls](docs/screenshots/readme/updates.png)
+Choose **Open original** to visit an article or video. If public captions are available, fetch a transcript from the detail pane. You can also import an SRT or VTT file you already have.
 
-| Control | What it does |
+### Discover
+
+Choose **Find new content** to start today's batch, or **Enable daily recommendations** to check automatically while Obsidian is running. **Discovery settings** controls the target, topics, search provider and keywords. Use the calendar to see results from earlier days.
+
+Open a recommendation at its source or save the available material to the Library. Expand **Evidence and actions** to check the excerpt and source links. Incomplete or unconfirmed requests keep their saved receipts so you can recover the result.
+
+### Rediscover
+
+Older unread material rotates into the list, two items a day by default. **Rediscover settings** lets you choose a count from 1 to 12, a lookback window, topics, keywords and sorting. A saved list keeps its picks for that date.
+
+### Project Lens
+
+Open **Today → Project Lens → Generate today's report**. The report links to a recent project and includes an example, a use you can try and a quote from the project's README. Turn on automatic reports in **Project Lens settings** if you want one each day.
+
+### Library and Wiki
+
+Filter the Library by category or reading status, or search by title. The detail pane holds the saved progress, coverage, source link and captured original when available. You can add annotations in the reading note and restore all versions from Trash.
+
+In the file import dialog, reuse the source identifier when you import a revised copy of the same file. Choose **Import and discuss** or **Import and write to Wiki** for a Claudian handoff. To set it up, open **Settings → Claudian handoff** and verify the installed version. Use the item’s **Wiki** view to check the actual reader note, evidence dossier and topic links. [Handoff and recovery](docs/knowledge-integration.md)
+
+### Sources and settings
+
+Open **Sources → Manage subscriptions and categories** to update a source's name, category, priority, check interval or filters. The source list shows the latest check and retry time. Vaults that connect to the same service share its subscriptions.
+
+| Settings | What you can change |
 | --- | --- |
-| **检查并同步 / 同步已采集材料** (Check and sync / Sync collected items) | The first pulls material already saved, checks due or eligible network-failed sources, then pulls newly collected items. The UI follows the check for up to three minutes. The second only reads the existing service ledger. |
-| **添加来源 / 管理订阅** (Add source / Manage subscriptions) | Add an ongoing subscription or go to Sources to inspect and edit existing ones. |
-| **更新日期日历 / 前一天 / 后一天 / 回到今天** (Calendar / Previous / Next / Today) | Browse by author publication date in Beijing time. **检索历史更新** searches titles, sources, and saved text across dates. |
-| **当天全部 / 视频更新 / 今日阅读** (All updates / Videos / Today's Reading) | Switch lists or open the reading shortlist. The newest item per author appears first. Use **展开本日全部** and **收起其他更新** to show or hide the rest. |
-| **打开今日阅读笔记 / 生成 AI 精选** (Open reading note / Generate AI picks) | Open the local shortlist, which can use basic rules, or request evidence-linked short notes from the configured model. The budget limits the shortlist. |
-| **查看原因和重试时间 / 查看拾遗** (View failures and retry times / Rediscover) | Jump to source receipts or older unread picks. |
+| Library and storage | Corpus path, Wiki path and interface language |
+| Connection and sync | Service URL, token and automatic sync interval |
+| Today's Reading and short guides | Budget, learning goals, model and daily batch limit |
+| Updates and Rediscover | Topics, keywords, source grouping and reading rotation |
+| Discovery and interests | Daily target, topics and search preferences |
+| Project Lens settings | Project interests and automatic reports |
+| X account and search | Optional X connection, search groups and provider |
 
-**Today's Reading and video transcripts**
-
-![Today's Reading showing the reading budget and AI picks button](docs/screenshots/readme/daily.png)
-
-![A video entry with coverage and transcript controls](docs/screenshots/readme/video.png)
-
-**观看视频 / 打开原视频** open the platform. **打开链接笔记** opens the local entry. If you obtain public captions or import your own captions, a transcript version appears for the same video. The detail pane can also obtain a transcript before sending it to Claudian or the Wiki.
-
-### 远眺 · Discover
-
-![Discovery card with a recommendation reason, score, and source link](docs/screenshots/readme/discovery.png)
-
-- **发现新内容** runs discovery for today. **开启每日推荐** schedules daily discovery. **调整兴趣与发现设置** opens the provider, topic, keyword, preference, and limit settings.
-- The calendar, day buttons, and topic filters browse by recommendation date. The item's publication date is shown separately. **打开这一天的推荐笔记** opens the saved daily results.
-- **打开原链接 / 打开X视频** opens the original link. **收录正文 / 收录帖文** tries to save the available content. For saved items, use **阅读已保存正文** or **标记已读**.
-- **推荐依据与更多操作** expands evidence, gaps, external links, and handoff actions. **不再推荐** removes the item from the recommendations. **检查已保存结果**, **重试保存**, and **重新校验首次结果** recover an existing run. Daily run records protect completed and uncertain calls from duplicate model requests.
-
-### 拾遗 · Rediscover
-
-![Older unread selections with the date and daily limit controls](docs/screenshots/readme/history.png)
-
-Rediscover rotates through older unread material, two picks per day by default. Use **Rediscover settings** for a daily limit of 1–12, a lookback window, topics, keywords and sorting. Saved lists keep their original selections. Marking an item as read removes it from today's list.
-
-### 藏卷 · Library
-
-![Library filters, article details, reading progress, and handoff actions](docs/screenshots/readme/library.png)
-
-| Control | What it does |
-| --- | --- |
-| **添加材料 → 添加链接 / 导入文件** (Add material → Add link / Import file) | Choose a category, then save a public page or a Markdown, HTML, PDF, SRT, or VTT file. Text PDFs can be extracted. For a scanned PDF, attach Markdown prepared elsewhere and keep the PDF. |
-| Search, category, source, state, and paging | Find saved items by title, source, or category, or switch between unread, in progress, later, read, and trash. Clear filters to return to the full list. **显示历史版本** reveals earlier versions. |
-| **阅读正文 / 查看详情 / 返回列表** (Read / Details / Back) | Open the Markdown or the detail pane. Details show versions, coverage, the original URL, and the captured original when available. |
-| **稍后读 / 移回未读 / 保存进度** (Read later / Mark unread / Save progress) | Change the state or save a reading position. Add annotations and Obsidian links directly in the Markdown note. |
-| **批量管理 / 全选筛选结果 / 清空选择** (Bulk actions / Select filtered items / Clear selection) | Select across pages, change reading states, trash or restore items. Trashing keeps originals and all versions and stops sync from adding that item back. Restore from the trash view. |
-
-The file import dialog lets you set a source identifier. Reuse it for a new version of the same file. Give unrelated files different identifiers even if they share a filename. **导入** or **确认导入** saves to the reading library. You can also choose Claudian discussion or direct Wiki handoff at import.
-
-**Add link dialog**
-
-![The Add link dialog shows regular import, Claudian discussion, and direct Wiki handoff](docs/screenshots/readme/import-link.png)
-
-Captured HTML preserves the fetched response. Remote images in Markdown may still need internet access. Scripts, interactive behavior, and complex layouts are outside the Markdown capture. [Material management](docs/material-management.md)
-
-### 续思 · Knowledge handoff
-
-![Knowledge handoff showing a material waiting for discussion](docs/screenshots/readme/knowledge.png)
-
-- **交给 Claudian 处理 / 继续 Claudian 讨论** hands the selected material to a verified Claudian installation and reopens the same conversation later. **直接写入 Wiki** passes the source for direct synthesis. Both routes can also be chosen during import and from a discovery card.
-- **取消待处理** cancels a queued item before submission. **打开接续笔记**, **打开讨论记录**, **查看来源与覆盖**, **阅读 Wiki**, and **查看晋升结果** open the corresponding records and files when available. **从回执恢复** is for a conversation that cannot be reopened. The first recovery round reads the existing work. **准备 RAW 交接材料** prepares a manual handoff.
-- In the maintainer's vault, `08_LLM Wiki` holds RAW originals, topic notes, source records, and receipts. Promotion to a personal note or board needs a specified destination and separate authorization. These paths and checks are tied to the maintainer's workflow. Other vaults can use the library or a manual handoff and adapt the bridge if needed.
-- Use **设置 → Claudian 接续** to verify the installed version. That check proves interface compatibility. Look at the corresponding state and files to confirm RAW registration, Wiki completion, or promotion. [Knowledge handoff and recovery](docs/knowledge-integration.md)
-
-### 信源 · Sources
-
-![Sources showing subscription state and links to collected updates](docs/screenshots/readme/sources.png)
-
-- **订阅中 / 已关闭** toggles collection and saves immediately. **看已收录更新** opens the most recent date with saved items for that source. **最近检查记录** shows individual checks. **最近失败** stays visible after recovery.
-- **管理订阅与分类** opens the editor for display names, categories, toggles, check intervals, and catch-up. Create or rename categories there. Move sources out of a custom category before deleting it. Click **保存订阅配置** to commit the dialog changes. Vaults connected to the same service share subscription settings.
-- **立即检查更新** checks saved enabled sources before their usual scheduled time. Use it after renewing access, then sync the results. **验证并保存YouTube密钥** verifies a key before storing it. **移除本地YouTube密钥** returns to the keyless fallback routes.
-
-![Subscription dialog with catch-up, category, and YouTube settings](docs/screenshots/readme/subscriptions.png)
-
-### 设置 · Make it fit your own habits
-
-![Settings for the reading directory, service connection, and optional features](docs/screenshots/readme/settings.png)
-
-| Group | What you can change |
-| --- | --- |
-| **阅读目录与文件保存** (Storage) | Pick separate corpus and Wiki locations. New installations use a sibling corpus and an in-vault `Guanlan Wiki`. Updates preserve existing locations. |
-| **订阅连接与自动同步** (Connection and sync) | Service address, token, and automatic sync. The interval is 1–60 minutes and defaults to 5. Per-source collection intervals live in subscription management. They default to 60 minutes and range from 15–1440. |
-| **今日阅读与短导读** (Reading and short guides) | The 50-minute, three-item reading list can be set to 5–180 minutes and 1–5 items. Set your learning goals, model address, name, and key. Automatic AI picks start off, with one batch per day by default. Rediscover has its own daily limit. |
-| **拾遗 / 来讯** (Rediscover / Updates) | Set topics and keywords separately. Adjust the Rediscover count, lookback and order, and choose the order and first items shown in Updates. |
-| **信源** (Sources) | Set the interval, items checked per run, filters, priority and category per source. |
-| **兴趣与主动发现** (Discovery) | Choose your topics, search provider, keywords and preferences. The daily target is 11–30 items, with a default of 12. |
-| **见微** (Project Lens) | Set what you want to learn and choose whether to generate the daily report automatically. |
-| **X账号与搜索** (X account and search) | Include or exclude X, and choose a free account connection or a paid provider. **连接X账号** opens a dedicated login window, and **检查X连接** shows connection state. |
-| **Claudian 接续** (Claudian handoff) | Verify the installed version. Choose discussion or direct Wiki handoff for each item. |
-| **版本与更新** (Updates) | See the installed version. Check for and install community releases from Obsidian's Community plugins settings. |
-
-Edits are a draft until you click **Save settings**. Set categories per source in Sources. An agent can change the built-in category names, defaults, and scoring rules in source.
+Click **Save settings** to apply your edits.
 
 ## Adapt it with your own agent
 

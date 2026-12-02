@@ -185,6 +185,21 @@ it('a public refill before midnight does not block the next Beijing day', async 
   expect(refills).toBe(2);
 });
 
+it('checks a replacement public service without waiting for the old service cooldown', async () => {
+  const library = new ExplorationLibrary(new Files(), root, () => now);
+  const options: ExplorationOptions = { provider: 'public', queries: ['tools'], goals: 'Learn something practical',
+    model: '', endpoint: '', maxItems: 11, sections: ['applied-tech'], dailyLanguage: 'en' };
+  const empty = { candidates: [], warnings: [], snapshots: [], credits: 0 };
+  await library.run(options, async () => empty, undefined);
+  let attempts = 0;
+  const refill = async () => { attempts++; return empty; };
+  const goal = { maxItems: 11, sections: ['applied-tech'] as DiscoveryTopic[] };
+  await library.supplementDaily(refill, [], 'en', true, { ...goal, sourceKey: 'old service' });
+  await library.supplementDaily(refill, [], 'en', true, { ...goal, sourceKey: 'new service' });
+  await library.supplementDaily(refill, [], 'en', true, { ...goal, sourceKey: 'new service' });
+  expect(attempts).toBe(2);
+});
+
 it('keeps a saved English Discover note when the interface later switches to Chinese', async () => {
   const files = new Files(), library = new ExplorationLibrary(files, root, () => now);
   const options: ExplorationOptions = { provider: 'public', queries: ['software'], goals: 'Find a practical approach',
@@ -195,4 +210,39 @@ it('keeps a saved English Discover note when the interface later switches to Chi
   const reopened = new ExplorationLibrary(files, root, () => now);
   await reopened.run({ ...options, dailyLanguage: 'zh' }, async () => { throw new Error('Unexpected new search'); }, undefined);
   expect(await files.read(run.path!)).toBe(note);
+});
+
+it('keeps a material arriving during AI ranking out of Discover', async () => {
+  const files = new Files(), library = new ExplorationLibrary(files, root, () => now);
+  const options: ExplorationOptions = { provider: 'public', queries: ['software'], goals: 'Find a practical approach',
+    model: 'fixture', endpoint: 'https://example.org', maxItems: 12, sections: ['applied-tech'], dailyLanguage: 'en' };
+  const url = 'https://site.example/software/tutorial', id = await hash(url);
+  const candidate: ExplorationCandidate = { id, url, title: 'Practical software tutorial', source: 'Public feed',
+    query: 'software', coverage: 'page-excerpt', dateKind: 'unknown', topicHint: 'applied-tech',
+    excerpt: 'A detailed software tutorial with evidence and several practical examples.', evidence: ['A detailed software tutorial.'] };
+  let savedUrls: string[] = [];
+  const run = await library.run(options, async () => ({ candidates: [candidate], warnings: [], snapshots: [], credits: 0 }), async () => {
+    savedUrls = [url + '?utm_source=rss'];
+    return { content: JSON.stringify({ items: [{ id, section: 'applied-tech', score: 100, label: 'PASS', reason: 'A practical tutorial.' }] }) };
+  }, async () => savedUrls);
+  expect(run.selected).toEqual([]);
+});
+
+it('does not send yesterday’s reserved request when the intent is saved after midnight', async () => {
+  const files = new Files();
+  let clock = new Date('2026-10-19T15:59:59Z');
+  const library = new ExplorationLibrary(files, root, () => clock);
+  const write = files.write.bind(files);
+  files.write = async (path, text, expected) => {
+    await write(path, text, expected);
+    if (path === statePath) clock = new Date('2026-10-19T16:00:01Z');
+  };
+  const options: ExplorationOptions = { provider: 'public', queries: ['software'], goals: 'Find a practical approach',
+    model: '', endpoint: '', maxItems: 12, sections: ['applied-tech'], dailyLanguage: 'en' };
+  let requests = 0;
+  const search = async () => { requests++; return { candidates: [], warnings: [], snapshots: [], credits: 0 }; };
+  expect((await library.run(options, search, undefined)).status).toBe('failed');
+  expect(requests).toBe(0);
+  expect((await library.run(options, search, undefined)).date).toBe('2026-10-20');
+  expect(requests).toBe(1);
 });

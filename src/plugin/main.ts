@@ -1,4 +1,4 @@
-import { configureLanguage, readerLanguage, uiText } from '../ui/i18n';
+import { configureLanguage, discoveryWarningText, readerLanguage, uiText } from '../ui/i18n';
 import path from 'node:path';
 import { parseXProfile, profileQuery } from '../core/x-profile';
 import { asList, asText, field } from '../core/structured';
@@ -239,7 +239,18 @@ export default class SourceWorkbench extends Plugin implements WorkbenchHost {
   private explorations = new Map<string, ExplorationLibrary>();
   private notifiedExplorationDays = new Set<string>();
   private explorationTimer?: number;
-  explorationSummary = '';
+  private explorationStatus?: { key: string; date: string; message: string };
+  get explorationSummary() {
+    const status = this.explorationStatus;
+    return status && status.date === beijingDate() && status.key === this.syncKey(this.library, this.settings) ? status.message : '';
+  }
+  private showExplorationStatus(reading: ReadingLibrary, settings: Settings, date: string, message: string) {
+    const key = this.syncKey(reading, settings);
+    if (date !== beijingDate() || key !== this.syncKey(this.library, this.settings)) return false;
+    this.explorationStatus = { key, date, message };
+    this.refresh();
+    return true;
+  }
   xSummary = 'X热门搜索尚未配置';
   get explorationLimit() { return this.settings.explorationMaxItems; }
   get explorationTopics() { return this.settings.discoveryTopics; }
@@ -277,43 +288,43 @@ export default class SourceWorkbench extends Plugin implements WorkbenchHost {
   }
   async recoverExploration() {
     this.assertWritable();
-    const reading = this.library, primary = this.explorationFor(reading);
+    const reading = this.library, settings = this.settings, primary = this.explorationFor(reading);
     const exploration = (await primary.runs()).some(run => run.date === beijingDate()) ? primary : this.explorationFor(reading, true);
     const items = [...(await reading.list()).filter(item => item.progress === 'done'), ...(await reading.listTrash()).map(entry => entry.item)];
     const run = await exploration.recoverFirstEvaluation([...items.flatMap(item => item.url ? [item.url] : []), ...await reading.historyUrls()]);
     const message = explorationRunSummary(run,readerLanguage());
-    if (reading === this.library) { this.explorationSummary = message; this.refresh(); }
+    this.showExplorationStatus(reading, settings, run.date, message);
     return message;
   }
   async exploreNow(automatic = false): Promise<string> {
     this.assertWritable();
     const settings = structuredClone(this.settings); const reading = this.library; const exploration = this.explorationFor(reading);
-    const language = readerLanguage(), historyOptions = structuredClone(this.historyOptions);
-    if (settings.searchQueries === settingsDefaults.searchQueries) settings.searchQueries = uiText(settingsDefaults.searchQueries);
-    if (settings.explorationGoals === settingsDefaults.explorationGoals) settings.explorationGoals = uiText(settingsDefaults.explorationGoals);
+    const language = readerLanguage(), date = beijingDate(), historyOptions = structuredClone(this.historyOptions);
     if (automatic && !settings.autoExplore) return '';
-    const original = (await exploration.restoreSaved()).find(run => run.date === beijingDate());
+    const original = (await exploration.restoreSaved()).find(run => run.date === date);
     const hasModel = !!(settings.guideUrl && settings.guideModel && settings.guideKey);
     const nativeSearch = hasModel && settings.searchProvider === 'deepseek-web' && apiBase(settings.guideUrl) === 'https://api.deepseek.com';
     if (!exploration.pendingSave && !original && !settings.serviceToken && !nativeSearch) {
       const message = uiText("请先连接材料服务，远眺需要从公开网站取材。");
-      if (automatic) { this.explorationSummary = message; this.refresh(); return message; } throw new Error(message);
+      if (automatic) { this.showExplorationStatus(reading, settings, date, message); return message; } throw new Error(message);
     }
     const priorDay = original ? (await exploration.archive(language)).days.find(day => day.date === original.date) : undefined;
     const needsPublic = !!(settings.serviceToken && (!priorDay?.target || (priorDay.savedCount??0)<priorDay.target));
     if (automatic && original?.status === 'completed' && !needsPublic && !exploration.pendingSave) return '';
-    if (!original && reading === this.library) { this.explorationSummary = uiText("正在检索和筛选新内容…"); this.refresh(); }
+    if (!original) this.showExplorationStatus(reading, settings, date, uiText("正在检索和筛选新内容…"));
     // Reserve today's stable history references before a new exploration can select them.
     if (!original) await reading.historyHighlights(historyOptions);
-    const knownUrls = !original || needsPublic ? await reading.materialUrls() : [];
-    if (!original || needsPublic) {
-      knownUrls.push(...this.sources.flatMap(source => Object.keys(source.publicationDates ?? {}).filter(url => webUrl.safeParse(url).success)));
-    }
-    knownUrls.push(...await reading.historyUrls());
+    const key = this.syncKey(reading, settings);
+    const sourceUrls = () => this.sources.flatMap(source => Object.keys(source.publicationDates ?? {}).filter(url => webUrl.safeParse(url).success));
+    const initialSourceUrls = sourceUrls();
+    const knownUrls = async () => {
+      const urls = await reading.materialUrls();
+      return [...urls, ...await reading.historyUrls(), ...(key === this.syncKey(this.library, this.settings) ? sourceUrls() : initialSourceUrls)];
+    };
     let firstPublic: Promise<ExplorationSearchResult> | undefined;
     const firstPage = () => firstPublic ??= this.publicReading(settings, 1, automatic);
     const run = await exploration.run({ provider: settings.searchProvider, queries: settings.searchQueries.split('\n'), goals: discoveryGoals(settings.discoveryTopics,`${settings.explorationGoals}\n学习起点：${settings.learningGoals}`), model: hasModel ? settings.guideModel : '', endpoint: hasModel ? settings.guideUrl : '', maxItems:settings.explorationMaxItems, sections:settings.discoveryTopics, dailyLanguage:language },
-      () => this.discoverSearch(settings, nativeSearch, firstPage, language),
+      () => this.discoverSearch(settings, nativeSearch, firstPage),
       hasModel ? messages => this.answerReview(messages, settings, 5500, language) : undefined, knownUrls);
     let refillWarnings: string[] = [];
     if (needsPublic) {
@@ -324,33 +335,34 @@ export default class SourceWorkbench extends Plugin implements WorkbenchHost {
         refillWarnings = [...new Set(pages.flatMap(page => page.warnings))];
         return pages;
       };
-      await exploration.supplementDaily(publicSources, knownUrls, language, automatic, { maxItems: settings.explorationMaxItems, sections: settings.discoveryTopics, date: run.date });
+      await exploration.supplementDaily(publicSources, knownUrls, language, automatic,
+        { maxItems: settings.explorationMaxItems, sections: settings.discoveryTopics, date: run.date, sourceKey: key });
     }
     if (!original) void this.refreshXStatus(settings);
     const day = (await exploration.archive(language)).days.find(item => item.date === run.date);
     const summary = day?.summary ?? explorationRunSummary(run, language);
     const shortfall = !day?.target || (day.savedCount ?? 0) < day.target;
     const refillIssue = this.publicReadingMissing(settings) ? publicReadingUpgrade : shortfall ? refillWarnings[0] : undefined;
-    const message = refillIssue ? `${summary} ${uiText(refillIssue)}` : summary;
-    if (reading === this.library && run.date === beijingDate()) { this.explorationSummary = message; this.refresh(); }
+    const message = refillIssue ? `${summary} ${discoveryWarningText(refillIssue)}` : summary;
+    const visible = this.showExplorationStatus(reading, settings, run.date, message);
     const notificationKey = `${this.binding(reading).key}:${run.date}`;
-    if (automatic && reading === this.library && run.date === beijingDate() && day?.target && day.savedCount === day.target && !this.notifiedExplorationDays.has(notificationKey)) {
+    if (automatic && visible && day?.target && day.savedCount === day.target && !this.notifiedExplorationDays.has(notificationKey)) {
       this.notifiedExplorationDays.add(notificationKey); new Notice(uiText("今日已准备 {0} 条推荐，可在{1}的“远眺”查看", day.savedCount, uiText(WORKBENCH_NAME)));
     }
     return message;
   }
-  async searchDeepseek(settings: Settings, language = readerLanguage()) {
+  async searchDeepseek(settings: Settings) {
     if(apiBase(settings.guideUrl)!=='https://api.deepseek.com')throw new Error(uiText("原生联网仅向官方DeepSeek地址发送已有Key"));
     const queries=settings.searchQueries.split('\n');
-    const response=await withTimeout(requestUrl({url:'https://api.deepseek.com/anthropic/v1/messages',method:'POST',headers:{'x-api-key':settings.guideKey,'anthropic-version':'2023-06-01','Content-Type':'application/json'},body:JSON.stringify(deepseekSearchRequest(queries,discoveryGoals(settings.discoveryTopics,settings.explorationGoals),settings.guideModel,new Date(),settings.discoveryTopics,language)),throw:false}),90_000,uiText("联网检索响应超时，结果未知且可能计费；本批不自动重发"));
+    const response=await withTimeout(requestUrl({url:'https://api.deepseek.com/anthropic/v1/messages',method:'POST',headers:{'x-api-key':settings.guideKey,'anthropic-version':'2023-06-01','Content-Type':'application/json'},body:JSON.stringify(deepseekSearchRequest(queries,discoveryGoals(settings.discoveryTopics,settings.explorationGoals),settings.guideModel,new Date(),settings.discoveryTopics)),throw:false}),90_000,uiText("联网检索响应超时，结果未知且可能计费；本批不自动重发"));
     if(response.status!==200)throw new Error(uiText("DeepSeek联网检索返回HTTP {0}；本批不自动重发", response.status));
     if(response.text.length>2_000_000)throw new Error(uiText("联网检索回执超过2MB，本批不重发"));
     return this.enrichSearch(await parseDeepseekSearch(response.text,queries,24),settings);
   }
-  private publicReadingRetry?: { url: string; token: string; at: number };
+  private publicReadingRetry?: { url: string; token: string; date: string; retryAt: number };
   private publicReadingMissing(settings: Settings) {
     const retry = this.publicReadingRetry;
-    return retry?.url === settings.serviceUrl && retry.token === settings.serviceToken && Date.now() < retry.at;
+    return retry?.url === settings.serviceUrl && retry.token === settings.serviceToken && retry.date === beijingDate() && Date.now() < retry.retryAt;
   }
   private async publicReading(settings: Settings, page = 1, automatic = false): Promise<ExplorationSearchResult> {
     const empty = (warning: string) => ({ candidates: [], snapshots: [], warnings: [warning], credits: 0 });
@@ -362,7 +374,7 @@ export default class SourceWorkbench extends Plugin implements WorkbenchHost {
       return result;
     } catch (error) {
       if (!(error instanceof MaterialServiceError) || error.status !== 404 || page !== 1) return empty(publicReadingUnavailable);
-      this.publicReadingRetry = { url: settings.serviceUrl, token: settings.serviceToken, at: Date.now() + 60 * 60_000 };
+      this.publicReadingRetry = { url: settings.serviceUrl, token: settings.serviceToken, date: beijingDate(), retryAt: Date.now() + 60 * 60_000 };
       return empty(publicReadingUpgrade);
     }
   }
@@ -383,11 +395,11 @@ export default class SourceWorkbench extends Plugin implements WorkbenchHost {
     this.pendingXSearch.set(key,work);
     return work;
   }
-  async discoverSearch(settings: Settings, nativeSearch: boolean, readPublic = () => this.publicReading(settings), language = readerLanguage()) {
+  async discoverSearch(settings: Settings, nativeSearch: boolean, readPublic = () => this.publicReading(settings)) {
     const empty = (warning: string) => searchResultSchema.parse({ candidates: [], snapshots: [], warnings: warning ? [warning] : [], credits: 0 });
     const parseSearchResult = (value: unknown) => searchResultSchema.parse(value);
     const groups=settings.recommendationMode==='x'?parseXProfile(settings.xProfile):undefined;
-    const web = nativeSearch ? this.searchDeepseek(settings, language)
+    const web = nativeSearch ? this.searchDeepseek(settings)
       : settings.serviceToken && settings.searchProvider !== 'deepseek-web' && (settings.searchProvider !== 'tavily' || settings.searchKey)
         ? this.service('/v1/exploration/search',{provider:settings.searchProvider,queries:settings.searchQueries.split('\n'),key:settings.searchProvider==='tavily'?settings.searchKey:''},settings).then(parseSearchResult)
         : Promise.resolve(empty(''));
@@ -433,7 +445,7 @@ export default class SourceWorkbench extends Plugin implements WorkbenchHost {
     this.automaticDiscovery.add(key);
     const discovery=this.settings.autoExplore?this.exploreNow(true):Promise.resolve('');
     void discovery.catch(error => {
-      if (reading === this.library) { this.explorationSummary = uiText("探索结果未保存 · {0}", friendlyError(error)); this.refresh(); }
+      this.showExplorationStatus(reading, settings, date, uiText("探索结果未保存 · {0}", friendlyError(error)));
     }).then(async () => {
       if (this.unloaded || reading !== this.library || !this.settings.projectAuto || !this.projectConfigured) return;
       try { await this.generateProject(true); }
@@ -444,7 +456,9 @@ export default class SourceWorkbench extends Plugin implements WorkbenchHost {
     }).finally(() => {
       this.lastAutomaticDiscovery.set(reading, { settings, date, finishedAt: Date.now() });
       this.automaticDiscovery.delete(key);
-      if (reading === this.library && date !== beijingDate()) this.autoExplore();
+      const current = this.settings;
+      if (reading === this.library && (date !== beijingDate() || this.syncKey(reading, settings) !== this.syncKey(reading, current)
+        || settings.autoExplore !== current.autoExplore || settings.projectAuto !== current.projectAuto)) this.autoExplore();
     });
   }
 
