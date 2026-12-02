@@ -86,11 +86,15 @@ const indexSchema = z.object({ schema: z.literal(1), runs: z.array(runSchema).ma
 type Index = z.infer<typeof indexSchema>;
 type PublicGoal = { maxItems:number; sections:DiscoveryTopic[] };
 type SupplementOptions = PublicGoal & { date?: string; sourceKey?: string };
-type KnownUrls = readonly string[] | (() => Promise<string[]>);
-function readKnownUrls(input: KnownUrls) {
-  if (typeof input === 'function') return input;
-  const snapshot = input.slice();
-  return async () => snapshot;
+export interface DiscoveryExclusions {
+  read(): Promise<string[]>;
+  publish<T>(save: (urls: string[]) => Promise<T>): Promise<T>;
+}
+type KnownUrls = readonly string[] | DiscoveryExclusions;
+function captureExclusions(input: KnownUrls): DiscoveryExclusions {
+  if ('publish' in input) return input;
+  const urls = input.slice();
+  return { read: async () => urls, publish: save => save(urls) };
 }
 function recentChoices(state:Index, now:Date) {
   const recent=beijingDate(new Date(now.getTime()-30*86_400_000));
@@ -257,7 +261,9 @@ function note(run: ExplorationRun): string {
     return `## ${plain(item.title)}\n\n${entry.section?`板块：${topicName(entry.section)}\n\n`:''}原链接：<${item.url.replace(/>/g,'%3E')}>\n\n${plain(entry.reason)}\n\n${entry.assessment?`推荐价值：${entry.score} · ${discoveryCoverageLabel(entry.assessment)}\n\n`:''}${entry.timeliness?`近期线索：${plain(entry.timeliness)}\n\n`:''}检索证据：${plain(item.evidence[entry.quoteIndex]!)}\n\n${item.evidenceUrl?`证据来源：<${item.evidenceUrl}>\n\n`:''}证据缺口：${plain(entry.uncertainty || '仅检索摘选，尚未阅读全文')}\n`;
   });
   if (english) {
-    const method = run.model ? `Ranking model · ${plain(run.model)}` : 'Ranking · Source excerpts and topic matches';
+    const selected = new Set(run.selected);
+    const modelRanked = run.model && run.entries.some(entry => selected.has(entry.id) && !entry.fromSource);
+    const method = modelRanked ? `Ranking model · ${plain(run.model)}` : 'Ranking · Source excerpts and topic matches';
     return `# ${run.date} · ${run.supplementOf ? 'Discover follow-up' : 'Discover'}\n\nOriginal links and the excerpts available at collection.\n\n${rows.join('\n')}${rows.length ? '\n' : ''}${method} · Search · ${run.provider} · Items in this receipt · ${rows.length}\n`;
   }
   const scope = run.promptVersion === 'exploration-9' ? '各站原文入口和当前可读摘录。' : '基于检索摘选的 AI 评价，尚未核验全文；不是 RAW 登记、Wiki 或 fanOS 晋升。';
@@ -442,7 +448,7 @@ export class ExplorationLibrary {
   async run(options: ExplorationOptions, search: () => Promise<ExplorationSearchResult>, answer: ((messages: ChatMessage[]) => Promise<ReviewResponse>) | undefined, knownUrls: KnownUrls = []): Promise<ExplorationRun> {
     // Capture before queuing: changing settings cannot retarget work already submitted.
     const { dailyLanguage, ...captured } = structuredClone(options);
-    const readUrls = readKnownUrls(knownUrls);
+    const exclusions = captureExclusions(knownUrls);
     return this.serial(async () => {
       if (this.pending) return this.finish();
       const saved = await this.recoverDurable();
@@ -474,11 +480,16 @@ export class ExplorationLibrary {
         run.search = searchResultSchema.parse(await search());
         const {ids:excluded,urls:recentUrls}=recentChoices(saved.state,now);
         if (dailyLanguage) {
-          await this.evaluateDaily(run, async () => [...await readUrls(), ...recentUrls], excluded, dailyLanguage, answer);
-          this.pending = run;
-          return this.finish();
+          await this.evaluateDaily(run, [...await exclusions.read(), ...recentUrls], excluded, dailyLanguage, answer);
+          return await exclusions.publish(async urls => {
+            const eligible = eligibleDailyCandidates(run.search!.candidates, [...urls, ...recentUrls], excluded, date);
+            run.selected = selectDailyDiscovery(eligible, run.entries, date, run.maxItems!, run.sections!);
+            run.status = 'completed';
+            this.pending = run;
+            return this.finish();
+          });
         }
-        for (const url of await readUrls()) excluded.add(await hash(canonicalIdentity(url)));
+        for (const url of await exclusions.read()) excluded.add(await hash(canonicalIdentity(url)));
         const seen = new Set<string>();
         run.search.candidates = run.search.candidates.filter(item => { if (excluded.has(item.id) || seen.has(item.id)) return false; seen.add(item.id); return true; });
         const rules=run.search.candidates.flatMap(candidate=>{const entry=prefilterExploration(candidate,run.date);return entry?[entry]:[];});
@@ -490,14 +501,18 @@ export class ExplorationLibrary {
         }
         run.selected = selectExploration(run.entries, run.search.candidates, excluded,run.date,run.maxItems??3,run.sections,run.xGroups,run.xFill);
         run.status = 'completed';
-      } catch (error) { run.status = 'failed'; run.error = error instanceof Error ? error.message.slice(0,500) : '探索失败'; }
+      } catch (error) {
+        if (run.status === 'completed') throw error;
+        run.status = 'failed';
+        run.error = error instanceof Error ? error.message.slice(0,500) : '探索失败';
+      }
       this.pending = run; return this.finish();
     });
   }
 
-  private async evaluateDaily(run: ExplorationRun, readUrls: () => Promise<string[]>, excluded: Set<string>, language: 'en' | 'zh', answer?: (messages: ChatMessage[]) => Promise<ReviewResponse>) {
+  private async evaluateDaily(run: ExplorationRun, urls: string[], excluded: Set<string>, language: 'en' | 'zh', answer?: (messages: ChatMessage[]) => Promise<ReviewResponse>) {
     const search = run.search!, topics = run.sections!;
-    search.candidates = eligibleDailyCandidates(search.candidates, await readUrls(), excluded, run.date);
+    search.candidates = eligibleDailyCandidates(search.candidates, urls, excluded, run.date);
     const { messages, sampled } = dailyDiscoveryReview(search.candidates, topics, run.goals, language);
     if (answer && sampled.length) {
       try {
@@ -508,15 +523,12 @@ export class ExplorationLibrary {
       } catch {
         search.warnings = [language === 'en' ? 'AI ranking was unavailable. The batch used source excerpts and topic matches.' : '模型筛选未完成，本批用了原站摘录和主题匹配。', ...search.warnings].slice(0, 8);
       }
-      search.candidates = eligibleDailyCandidates(search.candidates, await readUrls(), excluded, run.date);
     }
     if (!run.entries.length) run.entries = dailyEntries(search.candidates, [], undefined, topics, language);
-    run.selected = selectDailyDiscovery(search.candidates, run.entries, run.date, run.maxItems!, topics);
-    run.status = 'completed';
   }
 
   async supplementDaily(search: () => Promise<ExplorationSearchResult | ExplorationSearchResult[]>, knownUrls: KnownUrls, language: 'en' | 'zh', automatic: boolean, options?: SupplementOptions) {
-    const readUrls = readKnownUrls(knownUrls);
+    const exclusions = captureExclusions(knownUrls);
     return this.serial(async () => {
       if (this.pending) return this.finish();
       const saved = await this.recoverDurable(), now = this.now(), date = beijingDate(now);
@@ -525,13 +537,14 @@ export class ExplorationLibrary {
       if (!original) return;
       const additions = saved.state.supplements.filter(run => run.supplementOf === original.id);
       const goal=(original.promptVersion==='exploration-9'?original:additions[0])??options;
-      if(!goal?.maxItems||!goal.sections)return;
+      const maxItems = goal?.maxItems, sections = goal?.sections;
+      if (!maxItems || !sections) return;
       const unfinished = additions.find(run => run.status === 'started');
       const editionLanguage = unfinished ? unfinished.language : original.promptVersion === 'exploration-9'
         ? original.language : additions[0]?.language ?? language;
       const combined=original.promptVersion==='exploration-9'?[original,...additions]:additions;
       const selected: DailyChoice[] = combined.flatMap(run => run.selected.map(id => ({ candidate: run.search!.candidates.find(candidate => candidate.id === id)!, entry: run.entries.find(entry => entry.id === id)! })));
-      if (selected.length >= goal.maxItems) return;
+      if (selected.length >= maxItems) return;
       const previous = this.lastPublicAttempt?.date === date ? this.lastPublicAttempt : undefined;
       const switched = previous && previous.sourceKey !== options?.sourceKey;
       const last = switched ? -1 : Math.max(previous?.time ?? -1, ...additions.map(run => Date.parse(run.createdAt)));
@@ -541,24 +554,26 @@ export class ExplorationLibrary {
       const pages=(Array.isArray(found)?found:[found]).map(page=>searchResultSchema.parse(page));
       const {ids:excluded,urls:recentUrls}=recentChoices(saved.state,now);
       for (const entry of original.entries) if (entry.label === 'BLOCK') excluded.add(entry.id);
-      const candidates=eligibleDailyCandidates(pages.flatMap(page=>page.candidates),[...await readUrls(),...recentUrls],excluded,date);
-      const entries = dailyEntries(candidates, [], undefined, goal.sections, editionLanguage ?? language);
-      const ids = selectDailyDiscovery(candidates, entries, date, goal.maxItems, goal.sections, selected);
-      if (!ids.length) return;
-      const chosen=new Set(ids);
-      const supply=searchResultSchema.parse({candidates:candidates.filter(item=>chosen.has(item.id)),
-        warnings:[...new Set(pages.flatMap(page=>page.warnings))].slice(0,8),
-        snapshots:pages.flatMap(page=>page.snapshots).slice(0,32),credits:0});
-      const createdAt = now.toISOString();
-      const record = unfinished ?? runSchema.parse({ id: await hash(`public:${original.id}:${createdAt}`), date, createdAt, supplementOf: original.id,
-        provider: 'public', queries: original.queries, goals: original.goals, model: '', endpoint: '', promptVersion: 'exploration-9', status: 'started',
-        maxItems: goal.maxItems, sections: goal.sections, ...(editionLanguage ? { language: editionLanguage } : {}) });
-      if (!unfinished) {
-        saved.state.supplements.push(record);
-        await this.commit(saved.state, saved.text);
-      }
-      this.pending = { ...record, status: 'completed', search: supply, entries:entries.filter(entry=>chosen.has(entry.id)), selected: ids };
-      return this.finish();
+      return exclusions.publish(async urls => {
+        const candidates = eligibleDailyCandidates(pages.flatMap(page => page.candidates), [...urls, ...recentUrls], excluded, date);
+        const entries = dailyEntries(candidates, [], undefined, sections, editionLanguage ?? language);
+        const ids = selectDailyDiscovery(candidates, entries, date, maxItems, sections, selected);
+        if (!ids.length) return;
+        const chosen = new Set(ids);
+        const supply = searchResultSchema.parse({ candidates: candidates.filter(item => chosen.has(item.id)),
+          warnings: [...new Set(pages.flatMap(page => page.warnings))].slice(0,8),
+          snapshots: pages.flatMap(page => page.snapshots).slice(0,32), credits: 0 });
+        const createdAt = now.toISOString();
+        const record = unfinished ?? runSchema.parse({ id: await hash(`public:${original.id}:${createdAt}`), date, createdAt, supplementOf: original.id,
+          provider: 'public', queries: original.queries, goals: original.goals, model: '', endpoint: '', promptVersion: 'exploration-9', status: 'started',
+          maxItems, sections, ...(editionLanguage ? { language: editionLanguage } : {}) });
+        if (!unfinished) {
+          saved.state.supplements.push(record);
+          await this.commit(saved.state, saved.text);
+        }
+        this.pending = { ...record, status: 'completed', search: supply, entries: entries.filter(entry => chosen.has(entry.id)), selected: ids };
+        return this.finish();
+      });
     });
   }
 }

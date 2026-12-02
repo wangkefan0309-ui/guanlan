@@ -224,8 +224,11 @@ it('keeps a material arriving during AI ranking out of Discover', async () => {
   const run = await library.run(options, async () => ({ candidates: [candidate], warnings: [], snapshots: [], credits: 0 }), async () => {
     savedUrls = [url + '?utm_source=rss'];
     return { content: JSON.stringify({ items: [{ id, section: 'applied-tech', score: 100, label: 'PASS', reason: 'A practical tutorial.' }] }) };
-  }, async () => savedUrls);
+  }, { read: async () => savedUrls, publish: save => save(savedUrls) });
   expect(run.selected).toEqual([]);
+  expect(run.search?.candidates).toEqual([candidate]);
+  expect(run.entries[0]?.id).toBe(id);
+  expect(await files.read(run.path!)).not.toContain('Ranking model');
 });
 
 it('does not send yesterday’s reserved request when the intent is saved after midnight', async () => {

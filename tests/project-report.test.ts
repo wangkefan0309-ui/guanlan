@@ -72,8 +72,9 @@ it('retries Project Lens on a new Beijing day after a source failure before midn
   const answer = vi.fn(async () => ({ content: '{}' }));
   await expect(library.generate(options, search, answer)).rejects.toThrow('Source unavailable');
   await expect(library.generate(options, search, answer)).resolves.toBeUndefined();
+  await expect(library.generate({ ...options, sourceKey: 'replacement' }, search, answer)).rejects.toThrow('Source unavailable');
   clock = new Date('2026-12-01T16:01:00Z');
-  await expect(library.generate(options, search, answer)).rejects.toThrow('Source unavailable');
-  expect(search).toHaveBeenCalledTimes(2);
+  await expect(library.generate({ ...options, sourceKey: 'replacement' }, search, answer)).rejects.toThrow('Source unavailable');
+  expect(search).toHaveBeenCalledTimes(3);
   expect(answer).not.toHaveBeenCalled();
 });

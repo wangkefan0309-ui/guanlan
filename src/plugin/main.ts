@@ -22,7 +22,7 @@ import { checkAndSyncSubscriptions } from '../core/subscription-refresh';
 import { youtubeAccessUpdateSchema, youtubeAccessViewSchema, type YoutubeAccessView } from '../core/youtube-access';
 import { defaultCategories, categoriesSchema, type SourceCategory } from '../core/categories';
 import { makeSourceConfig, resolvedSourceSchema, useConfiguredBilibiliFeed, type ResolvedSource } from '../core/source-management';
-import { ExplorationLibrary, explorationRunSummary, searchResultSchema, type ExplorationRecommendation, type ExplorationSearchResult } from '../core/exploration';
+import { ExplorationLibrary, explorationRunSummary, searchResultSchema, type DiscoveryExclusions, type ExplorationRecommendation, type ExplorationSearchResult } from '../core/exploration';
 import { ProjectReportLibrary, projectLeads } from '../core/project-report';
 import { deepseekSearchRequest, parseDeepseekSearch } from '../core/deepseek-search';
 import { discoveryGoals, discoveryTopics, maxDiscoveryTarget, minDiscoveryTarget } from '../core/discovery-topics';
@@ -300,6 +300,7 @@ export default class SourceWorkbench extends Plugin implements WorkbenchHost {
     this.assertWritable();
     const settings = structuredClone(this.settings); const reading = this.library; const exploration = this.explorationFor(reading);
     const language = readerLanguage(), date = beijingDate(), historyOptions = structuredClone(this.historyOptions);
+    const sourcesAtStart = this.sources;
     if (automatic && !settings.autoExplore) return '';
     const original = (await exploration.restoreSaved()).find(run => run.date === date);
     const hasModel = !!(settings.guideUrl && settings.guideModel && settings.guideKey);
@@ -315,11 +316,18 @@ export default class SourceWorkbench extends Plugin implements WorkbenchHost {
     // Reserve today's stable history references before a new exploration can select them.
     if (!original) await reading.historyHighlights(historyOptions);
     const key = this.syncKey(reading, settings);
-    const sourceUrls = () => this.sources.flatMap(source => Object.keys(source.publicationDates ?? {}).filter(url => webUrl.safeParse(url).success));
-    const initialSourceUrls = sourceUrls();
-    const knownUrls = async () => {
-      const urls = await reading.materialUrls();
-      return [...urls, ...await reading.historyUrls(), ...(key === this.syncKey(this.library, this.settings) ? sourceUrls() : initialSourceUrls)];
+    const sourceUrls = () => {
+      const sources = key === this.syncKey(this.library, this.settings) ? this.sources : sourcesAtStart;
+      return sources.flatMap(source => Object.keys(source.publicationDates ?? {}).filter(url => webUrl.safeParse(url).success));
+    };
+    const knownUrls: DiscoveryExclusions = {
+      read: async () => [...await reading.materialUrls(), ...await reading.historyUrls(), ...sourceUrls()],
+      publish: async save => {
+        const sync = this.synchronizing;
+        if (sync?.key === key) await sync.promise.catch(() => {});
+        const history = await reading.historyUrls();
+        return reading.withMaterialUrls(urls => save([...urls, ...history, ...sourceUrls()]));
+      },
     };
     let firstPublic: Promise<ExplorationSearchResult> | undefined;
     const firstPage = () => firstPublic ??= this.publicReading(settings, 1, automatic);
@@ -367,6 +375,7 @@ export default class SourceWorkbench extends Plugin implements WorkbenchHost {
   private async publicReading(settings: Settings, page = 1, automatic = false): Promise<ExplorationSearchResult> {
     const empty = (warning: string) => ({ candidates: [], snapshots: [], warnings: [warning], credits: 0 });
     if (automatic && this.publicReadingMissing(settings)) return empty(publicReadingUpgrade);
+    const requestDate = beijingDate();
     try {
       const result = await withTimeout(this.service('/v1/exploration/public-reading' + (page === 1 ? '' : '?page=' + page), undefined, settings)
         .then(value => searchResultSchema.parse(value)), 15_000, publicReadingUnavailable);
@@ -374,7 +383,7 @@ export default class SourceWorkbench extends Plugin implements WorkbenchHost {
       return result;
     } catch (error) {
       if (!(error instanceof MaterialServiceError) || error.status !== 404 || page !== 1) return empty(publicReadingUnavailable);
-      this.publicReadingRetry = { url: settings.serviceUrl, token: settings.serviceToken, date: beijingDate(), retryAt: Date.now() + 60 * 60_000 };
+      this.publicReadingRetry = { url: settings.serviceUrl, token: settings.serviceToken, date: requestDate, retryAt: Date.now() + 60 * 60_000 };
       return empty(publicReadingUpgrade);
     }
   }
@@ -448,9 +457,10 @@ export default class SourceWorkbench extends Plugin implements WorkbenchHost {
       this.showExplorationStatus(reading, settings, date, uiText("探索结果未保存 · {0}", friendlyError(error)));
     }).then(async () => {
       if (this.unloaded || reading !== this.library || !this.settings.projectAuto || !this.projectConfigured) return;
+      const projectDate = beijingDate(), projectKey = this.syncKey(reading, this.settings);
       try { await this.generateProject(true); }
       catch (error) {
-        this.projectIssues.set(reading, friendlyError(error));
+        this.projectIssues.set(reading, { date: projectDate, key: projectKey, message: friendlyError(error) });
         if (reading === this.library) this.refresh();
       }
     }).finally(() => {
@@ -463,14 +473,17 @@ export default class SourceWorkbench extends Plugin implements WorkbenchHost {
   }
 
   private projects = new WeakMap<ReadingLibrary, ProjectReportLibrary>();
-  private projectIssues = new WeakMap<ReadingLibrary, string>();
+  private projectIssues = new WeakMap<ReadingLibrary, { date: string; key: string; message: string }>();
   private projectFor(reading = this.library) {
     let reports = this.projects.get(reading);
     if (!reports) { reports = new ProjectReportLibrary(this.binding(reading).files, reading.root); this.projects.set(reading, reports); }
     return reports;
   }
   get projectConfigured() { return !!this.settings.serviceToken && this.guideConfigured; }
-  get projectIssue() { return this.projectIssues.get(this.library); }
+  get projectIssue() {
+    const issue = this.projectIssues.get(this.library);
+    return issue && issue.date === beijingDate() && issue.key === this.syncKey(this.library, this.settings) ? issue.message : undefined;
+  }
   get projectPendingSave() { return this.projectFor().pendingSave; }
   readProjectReport(library: ReadingLibrary, date: string) { return this.projectFor(library).read(date); }
   async generateProject(automatic = false) {
@@ -478,7 +491,7 @@ export default class SourceWorkbench extends Plugin implements WorkbenchHost {
     this.assertWritable(reading.root);
     if (!reports.pendingSave && !this.projectConfigured && !(await reports.read(beijingDate()))) throw new Error(uiText('生成项目报告需连接材料服务和模型。'));
     const interests = settings.projectInterests || (settings.explorationGoals + '\n' + settings.learningGoals).slice(0,2500);
-    const result = await reports.generate({ model: settings.guideModel, language, interests, automatic }, async exclude => {
+    const result = await reports.generate({ model: settings.guideModel, language, interests, automatic, sourceKey: this.syncKey(reading, settings) }, async exclude => {
       const result=await this.findX(settings).catch(()=>undefined);
       const x=projectLeads(result?.candidates??[]);
       try {

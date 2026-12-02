@@ -33,11 +33,15 @@ export class ReadingLibrary {
   async list(): Promise<ReadingItem[]> { return this.serial(async () => structuredClone((await this.load()).items)); }
   async listTrash() { return this.serial(async () => structuredClone((await this.load()).trash)); }
   materialUrls(includeActive = true): Promise<string[]> {
+    return this.withMaterialUrls(async urls => urls, includeActive);
+  }
+  /** Keep the URL snapshot stable through a local publication that depends on it. */
+  withMaterialUrls<T>(publish: (urls: string[]) => Promise<T>, includeActive = true): Promise<T> {
     return this.serial(async () => {
       const state = await this.load();
       const urls = state.trash.flatMap(({ item }) => item.url ? [item.url] : []);
       if (includeActive) for (const { url } of state.items) if (url) urls.push(url);
-      return urls;
+      return publish(urls);
     });
   }
   /** Save only references; reading files, annotations and progress are never rewritten. */

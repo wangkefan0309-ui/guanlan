@@ -324,15 +324,29 @@ export class ClaudianBridge {
     // Intent is durable before the native send. Unknown admission is never retried.
     receipt=wikiFollowup?await pipeline.markWikiSubmitted(item):await pipeline.markSubmitted(item,queuedOnly);
     const input = sendController(true);
+    const language = readerLanguage();
     const message = receipt.wikiLocation
-      ? `读取 [[${receipt.taskPath}|知识接续任务]]，只处理任务点名的版本。${wikiFollowup || receipt.mode==='direct-wiki'&&!receipt.recovery ? '我已明确要求直接归纳，请保存到任务列明的知识库路径并完成核验。' : receipt.recovery ? '本轮仅从任务和已存在的同版本产物恢复上下文。保留现有文件，等待我下一条指令。' : '先给我阅读底稿，等我明确同意后再保存。'}`
+      ? this.portablePrompt(receipt, wikiFollowup, language)
       : wikiFollowup ? this.directWikiPrompt(receipt,true) : receipt.recovery
       ? `这是用户明确选择的跨会话恢复。读取 [[${receipt.taskPath}]] 中的指定材料身份，核对 ${receipt.sourceId} 最新同 run 的来源档案、Wiki 和讨论回执，恢复已有讨论上下文并简短告知当前阶段。只读这些指定文件，不修改任何业务文件或事件，不重新摄入、新建 run、编译或归纳；不访问其他 Vault、Rocker、Inbox、fanOS或个人记忆。等待用户下一条讨论或具体写入指令。`
       : this.prompt(receipt);
-    if (!view.appendToActiveInput(message + '\n\n' + readerWriting(readerLanguage()))) throw new Error(uiText("Claudian 未接收接续指令；提交结果待核对，不自动重发"));
+    if (!view.appendToActiveInput(message + '\n\n' + readerWriting(language))) throw new Error(uiText("Claudian 未接收接续指令；提交结果待核对，不自动重发"));
     void Promise.resolve(input.sendMessage()).catch(()=>{});
     if(receipt.wikiLocation&&!receipt.wikiSubmittedAt)return uiText('任务已交到 Claudian，可在此继续讨论或查看实际知识库产物。');
     return receipt.wikiSubmittedAt?uiText("已交给 Claudian 直接归纳 Wiki，无需讨论；完成状态以实际文件和回执为准"):uiText("任务已交到 Claudian；加工进度以 RAW 回执为准，可在此继续讨论");
+  }
+  private portablePrompt(receipt: KnowledgeReceipt, wikiFollowup: boolean, language: 'en' | 'zh') {
+    const direct = wikiFollowup || receipt.mode === 'direct-wiki' && !receipt.recovery;
+    if (language === 'en') {
+      const request = direct ? 'Write the Wiki files listed in the task and verify them.'
+        : receipt.recovery ? 'Read the task and existing files for this version to restore context. Preserve the files and wait for my next instruction.'
+        : 'Show me a reading draft and wait for my approval before saving.';
+      return `Read [[${receipt.taskPath}|Knowledge handoff]]. Work only on the version named in the task. ${request} Reply in English.`;
+    }
+    const request = direct ? '我已明确要求直接归纳，请保存到任务列明的知识库路径并完成核验。'
+      : receipt.recovery ? '本轮仅从任务和已存在的同版本产物恢复上下文。保留现有文件，等待我下一条指令。'
+      : '先给我阅读底稿，等我明确同意后再保存。';
+    return `读取 [[${receipt.taskPath}|知识接续任务]]，只处理任务点名的版本。${request}`;
   }
   private directWikiPrompt(receipt:KnowledgeReceipt,followup=false){
     if(receipt.delivery==='reader-agent-v1')return [
