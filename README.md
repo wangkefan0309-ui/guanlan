@@ -2,40 +2,40 @@
   <img src="docs/assets/guanlan-radar.svg" alt="" width="84" height="84">
 </p>
 
-<h1 align="center">Guanlan Reader for Obsidian</h1>
+<h1 align="center">Guanlan Reader · An Obsidian workbench for following and reading sources</h1>
 
-<p align="center">Save articles, notes and transcripts, then pick up where you left off.</p>
+<p align="center">Bring the updates you follow, your reading picks, and your notes together in Obsidian. Work with your AI agent to turn what you learn into a personal knowledge base.</p>
 
 <p align="center">
   <img src="https://img.shields.io/badge/version-v0.24.0-31595b" alt="Version: v0.24.0">
   <img src="https://img.shields.io/badge/Obsidian-desktop%201.13%2B-7454aa" alt="Obsidian: Desktop ≥ 1.13">
+  <img src="https://img.shields.io/badge/Node.js-22.13%2B-446844" alt="Node.js: ≥ 22.13">
 </p>
 
 <p align="center">
-  <a href="README.zh-CN.md">简体中文</a> · <a href="README.ja.md">日本語</a> · <a href="#quick-start">Quick start</a> · <a href="#complete-workflow">Complete workflow</a> · <a href="#interface-guide">Interface guide</a> · <a href="#adapt-it-with-your-own-agent">Adapt it with your agent</a>
+  <a href="README.zh-CN.md">简体中文</a> · <a href="README.ja.md">日本語</a> · <a href="#whats-new-in-0240">What's new</a> · <a href="#quick-start">Quick start</a> · <a href="#complete-workflow">Complete workflow</a> · <a href="#interface-guide">Interface guide</a> · <a href="#adapt-it-with-your-own-agent">Adapt it with your agent</a>
 </p>
 
 ---
 
-## Start with a file
+Guanlan is an Obsidian plugin that brings together updates from WeChat Official Accounts, YouTube, Bilibili, and other RSS feeds. Open one workbench to see what the creators you follow have published, pick a few things to read, or find something you saved earlier. **When you finish reading, send the article straight to your AI agent in Obsidian with the one-click Claudian handoff.**
 
-1. Search for **Guanlan Reader** in Obsidian’s Community plugins. Install and enable it, then select the radar icon. [Community directory](https://community.obsidian.md/plugins/source-workbench) · [GitHub downloads](https://github.com/wangkefan0309-ui/guanlan/releases)
-2. Open **Library → Add material → Import file** and choose a Markdown, SRT or VTT file. These formats and reading progress work offline.
-3. Open the item, set your reading progress and return to it from **Library**. Change the interface language in **Settings → Library and storage**.
+**Try it locally:** Open **Library → Add material → Import file** and choose a Markdown file. Reading, local Markdown or subtitle imports, and reading progress need no account, model, or material service. [What connects to the network, what is sent, and what may cost money](docs/data-and-network.md).
 
-![Discover in the English interface on Obsidian desktop](docs/assets/reader-english.png)
+**Optional connections:** The separately run service fetches the sites and feeds you configure. AI features use your configured provider (DeepSeek by default); search may also use Tavily or X. Some feeds, search and model services may require an account or payment. Local import reads the file you select, including files outside the Vault. Claudian handoff is optional and sends only the selected material and task context to Claudian.
 
-## What you can connect
+## What's new in 0.24.0
 
-**Today** contains Updates, Discover, Rediscover and Project Lens. **Sources** holds subscriptions and collection receipts. **Library** holds saved material and Wiki handoffs.
+- **Project Lens** can take a closer look at one recently discussed project a day. Each report asks what problem it solves, how you might use it, and what you could borrow for your own work. It includes a link and an exact quote from the project's README.
+- **Discover** looks beyond your subscriptions and includes X discussions when connected. The daily target is 12 by default and can be set from 11 to 30. If fewer items fit, you can see how many places are left.
+- **Choose separate locations for your corpus and Wiki.** The corpus holds originals and reading text. The Wiki holds reader notes, source dossiers and topic pages from Claudian. Either folder can sit inside or outside your vault.
+- **Make Updates, Rediscover and Sources fit how you read.** Sort or filter Updates, choose how far back Rediscover looks and how many items it picks, and set each source's priority and check limit.
 
-Set the **Corpus path** and **Wiki path** separately under Library and storage. Enter a path relative to your vault or an absolute path to a dedicated folder. Guanlan keeps its own index for originals, extracted text, reading progress and discovery receipts. **Copy and switch** verifies a copy of an existing in-vault corpus before switching to it and keeps the original available for rollback.
+![Discover in the demo vault with the day's picks, topics, and original links](docs/assets/readme-0.24/discover-en.png)
 
-**Follow a source.** In Sources → Add source, choose Bluesky, Mastodon, PeerTube, Newsletter/Substack or Podcast RSS and verify its public profile or feed. The collector also supports WeChat RSS, YouTube, Bilibili and ordinary RSS/Atom. Video and podcast descriptions have their own coverage label. The collector computer needs network access to each host. Source receipts show when the collector checked, how many items it saved, and when it will retry. The sync result reports the separate transfer to your reading library.
+Open **Today** for Updates, Discover, Rediscover and Project Lens. **Sources** is where you manage subscriptions. **Library** is where you pick up your reading, add notes and find Wiki results. The interface follows Obsidian's language, or you can choose English or Simplified Chinese in Settings. Daily pages use Beijing time (UTC+8).
 
-**Discover** looks for 12 items a day by default. Set a target from 11 to 30 and choose topics. It reports any shortfall when the available public sources fall short. Add X if you want it included. **Project Lens** can generate one report a day with a project link, a README quote and ideas for using or learning from it. Discover’s public feeds and Project Lens require material service **0.24.0 or later**. Project Lens also needs a model. Daily pages use Beijing time (UTC+8). [Data and model use](docs/data-and-network.md)
-
-**Read with Claudian.** After you hand off an item, the chosen Wiki holds a source manifest, a plain-language reader note and a dossier with quotes. You can find the verified results by topic in the workbench. Existing fanos-raw users can leave the Wiki path blank to keep their established workflow. [Knowledge handoff](docs/knowledge-integration.md)
+Discover's public feeds and Project Lens use **material service 0.24.0 or later**. Project Lens also needs a model connection. [Installation and updates](docs/plugin-updates.md)
 
 
 ## Why I built it
@@ -69,6 +69,12 @@ These choices grew out of my own reading habits. Start with one RSS feed and one
 **06 / Hand an article to your AI agent in one click**
 
 A manual handoff usually means dragging the material into your vault, opening an agent like Claude Code or Codex, and telling it where the file is and what to do. With a compatible version of Claudian enabled, click **Send to Claudian** in Guanlan. It opens the article’s Claudian conversation and sends a prepared prompt with links to the original and your reading note. You can return to the same conversation later to pick up where you left off.
+
+### The thinking behind this version
+
+When I skim a list of recommendations, I want to know what is worth opening now. When I sit down with a project, I want to know what problem it solves, what I could try, and what step is worth borrowing. Project Lens gets its own page and looks at one project a day. It puts a quote from the author's README beside the example.
+
+Articles, transcripts and captures add up over time. Reader notes and topic pages are the things I come back to. Separate paths let you use the drive with room for the archive and keep the notes you read close at hand. If you want to check a sentence later, the source dossier takes you back to the original version.
 
 ## Complete workflow
 
@@ -145,9 +151,9 @@ Retry network failures according to type and recover model work from the first r
 
 ## Quick start
 
-Find **Guanlan Reader** in Obsidian’s Community plugins. That panel also checks for updates. For manual installation, use the three files attached to a GitHub release. [GitHub Releases](https://github.com/wangkefan0309-ui/guanlan/releases)
+Look for **Guanlan Reader** in Obsidian's Community plugins. You can also check for updates there. Try **Library → Add material → Import file** with a Markdown or subtitle file. Follow the steps below to connect a material service for subscriptions and web imports. [GitHub downloads](https://github.com/wangkefan0309-ui/guanlan/releases) · [Obsidian Community listing](https://community.obsidian.md/plugins/source-workbench)
 
-Use **Obsidian desktop 1.13.0 or later**. Running the paired material service or building from source requires **Node.js 22.13 or later**. The desktop walkthrough and the background collector, RSSHub and free X setup examples were verified on Windows.
+You need **Obsidian desktop 1.13.0 or later**. Building from source and running the material service require **Node.js 22.13 or later**. The examples use Windows, the environment verified for the login startup controller, the bundled RSSHub setup scripts, and free X setup.
 
 1. For manual installation, download `manifest.json`, `main.js`, and `styles.css` from the GitHub release. To build the files from source, run these commands in the repository.
 
@@ -165,7 +171,7 @@ Use **Obsidian desktop 1.13.0 or later**. Running the paired material service or
    ```
 
 3. Click the radar icon in Obsidian, then **Settings → Connection and sync**. The standalone service defaults to `http://127.0.0.1:27183`. Its token is in `.local/server/token.txt` under the service's project directory. Enter both, click **Test connection**, and **Save settings**. If you are connecting to another instance, use that instance's address and token.
-4. Go to **Sources → Add source**. Paste an RSS, Atom, or supported channel link, confirm the source and category, and add it. The built-in source entries are disabled examples with blank feeds.
+4. Go to **Sources → Add source**. Paste an RSS, Atom, or supported channel link. Confirm the source and category, then add it. For Bluesky, Mastodon, PeerTube, newsletters such as Substack, or podcasts, choose the platform and paste the appropriate profile or feed.
 5. Choose **Sources → Check and sync**. Check the source receipt for what the collector saved and the sync result for what arrived in your library. You can also start by importing a local file from the Library.
 
 In Add source, click **Verify source**, confirm the account or channel, and choose its name, category, and automatic check setting. Click **Add subscription** to save. An aggregated feed can be added as a general feed. Use an individual account URL to track one WeChat account.
@@ -219,47 +225,89 @@ The **material service process** needs a working network path to each provider. 
 
 ## Interface guide
 
-### Updates
+The screenshots show a demo vault running 0.24.0 in Obsidian desktop.
 
-Use **Check and sync** to check due subscriptions and fetch saved material from the service. The calendar follows the source's publication date in Beijing time. **Today's Reading** uses your reading budget and available text. Connect a model in Settings if you want short AI guides.
+### 来讯 · Updates
 
-Choose **Open original** to visit an article or video. If public captions are available, fetch a transcript from the detail pane. You can also import an SRT or VTT file you already have.
-
-### Discover
-
-Choose **Find new content** to start today's batch, or **Enable daily recommendations** to check automatically while Obsidian is running. **Discovery settings** controls the target, topics, search provider and keywords. Use the calendar to see results from earlier days.
-
-Open a recommendation at its source or save the available material to the Library. Expand **Evidence and actions** to check the excerpt and source links. Incomplete or unconfirmed requests keep their saved receipts so you can recover the result.
-
-### Rediscover
-
-Older unread material rotates into the list, two items a day by default. **Rediscover settings** lets you choose a count from 1 to 12, a lookback window, topics, keywords and sorting. A saved list keeps its picks for that date.
-
-### Project Lens
-
-Open **Today → Project Lens → Generate today's report**. The report links to a recent project and includes an example, a use you can try and a quote from the project's README. Turn on automatic reports in **Project Lens settings** if you want one each day.
-
-### Library and Wiki
-
-Filter the Library by category or reading status, or search by title. The detail pane holds the saved progress, coverage, source link and captured original when available. You can add annotations in the reading note and restore all versions from Trash.
-
-In the file import dialog, reuse the source identifier when you import a revised copy of the same file. Choose **Import and discuss** or **Import and write to Wiki** for a Claudian handoff. To set it up, open **Settings → Claudian handoff** and verify the installed version. Use the item’s **Wiki** view to check the actual reader note, evidence dossier and topic links. [Handoff and recovery](docs/knowledge-integration.md)
-
-### Sources and settings
-
-Open **Sources → Manage subscriptions and categories** to update a source's name, category, priority, check interval or filters. The source list shows the latest check and retry time. Vaults that connect to the same service share its subscriptions.
-
-| Settings | What you can change |
+| Control | What it does |
 | --- | --- |
-| Library and storage | Corpus path, Wiki path and interface language |
-| Connection and sync | Service URL, token and automatic sync interval |
-| Today's Reading and short guides | Budget, learning goals, model and daily batch limit |
-| Updates and Rediscover | Topics, keywords, source grouping and reading rotation |
-| Discovery and interests | Daily target, topics and search preferences |
-| Project Lens settings | Project interests and automatic reports |
-| X account and search | Optional X connection, search groups and provider |
+| **检查并同步 / 同步已采集材料** (Check and sync / Sync collected items) | The first pulls material already saved, checks due or eligible network-failed sources, then pulls newly collected items. The UI follows the check for up to three minutes. The second only reads the existing service ledger. |
+| **添加来源 / 管理订阅** (Add source / Manage subscriptions) | Add an ongoing subscription or go to Sources to inspect and edit existing ones. |
+| **更新日期日历 / 前一天 / 后一天 / 回到今天** (Calendar / Previous / Next / Today) | Browse by author publication date in Beijing time. **检索历史更新** searches titles, sources, and saved text across dates. |
+| **当天全部 / 视频更新 / 今日阅读** (All updates / Videos / Today's Reading) | Switch lists or open the reading shortlist. The newest item per author appears first. Use **展开本日全部** and **收起其他更新** to show or hide the rest. |
+| **打开今日阅读笔记 / 生成 AI 精选** (Open reading note / Generate AI picks) | Open the local shortlist, which can use basic rules, or request evidence-linked short notes from the configured model. The budget limits the shortlist. |
+| **查看原因和重试时间 / 查看拾遗** (View failures and retry times / Rediscover) | Jump to source receipts or older unread picks. |
 
-Click **Save settings** to apply your edits.
+In **Updates settings**, group by source or sort by publication time. Choose how many items appear per source, and filter by topic or keyword.
+
+**Today's Reading and video transcripts**
+
+**观看视频 / 打开原视频** open the platform. **打开链接笔记** opens the local entry. If you obtain public captions or import your own captions, a transcript version appears for the same video. The detail pane can also obtain a transcript before sending it to Claudian or the Wiki.
+
+### 远眺 · Discover
+
+- **Find new content** runs discovery for today. **Enable daily recommendations** checks today's picks while Obsidian is running. Use **Discovery settings** for the search provider, keywords, topics, preferences, and daily target. When public sources come up short, the page shows how many items were saved and how many places are left.
+- The calendar, day buttons, and topic filters browse by recommendation date. The item's publication date is shown separately. **打开这一天的推荐笔记** opens the saved daily results.
+- **打开原链接 / 打开X视频** opens the original link. **收录正文 / 收录帖文** tries to save the available content. For saved items, use **阅读已保存正文** or **标记已读**.
+- **推荐依据与更多操作** expands evidence, gaps, external links, and handoff actions. **不再推荐** removes the item from the recommendations. **检查已保存结果**, **重试保存**, and **重新校验首次结果** recover an existing run. Daily run records protect completed and uncertain calls from duplicate model requests.
+
+### 见微 · Project Lens
+
+Open **Today → Project Lens** to generate today's report. In **Project Lens settings**, add the topics you want to learn about, places you could use something, and types of projects that interest you. You can also turn on daily reports. Use **Open project** to read the original explanation and pick one step from the report to try.
+
+![Project Lens showing a project link, an everyday example, and a step you can borrow](docs/assets/readme-0.24/project-en.png)
+
+### 拾遗 · Rediscover
+
+Rediscover rotates through older unread material, two picks per day by default. In **Rediscover settings**, choose 1–12 items, a lookback window, topics, keywords, and the order. Saved lists keep their picks for that day. **Mark as read** removes the item from today's list. Opening the text brings back your reading position and annotations.
+
+### 藏卷 · Library
+
+![Saved items, reading progress, and the last reading position in the Library](docs/assets/readme-0.24/library-en.png)
+
+| Control | What it does |
+| --- | --- |
+| **添加材料 → 添加链接 / 导入文件** (Add material → Add link / Import file) | Choose a category, then save a public page or a Markdown, HTML, PDF, SRT, or VTT file. Text PDFs can be extracted. For a scanned PDF, attach Markdown prepared elsewhere and keep the PDF. |
+| Search, category, source, state, and paging | Find saved items by title, source, or category, or switch between unread, in progress, later, read, and trash. Clear filters to return to the full list. **显示历史版本** reveals earlier versions. |
+| **阅读正文 / 查看详情 / 返回列表** (Read / Details / Back) | Open the Markdown or the detail pane. Details show versions, coverage, the original URL, and the captured original when available. |
+| **稍后读 / 移回未读 / 保存进度** (Read later / Mark unread / Save progress) | Change the state or save a reading position. Add annotations and Obsidian links directly in the Markdown note. |
+| **批量管理 / 全选筛选结果 / 清空选择** (Bulk actions / Select filtered items / Clear selection) | Select across pages, change reading states, trash or restore items. Trashing keeps originals and all versions and stops sync from adding that item back. Restore from the trash view. |
+
+The file import dialog lets you set a source identifier. Reuse it for a new version of the same file. Give unrelated files different identifiers even if they share a filename. **导入** or **确认导入** saves to the reading library. You can also choose Claudian discussion or direct Wiki handoff at import.
+
+Captured HTML preserves the fetched response. Remote images in Markdown may still need internet access. Scripts, interactive behavior, and complex layouts are outside the Markdown capture. [Material management](docs/material-management.md)
+
+### 续思 · Knowledge handoff
+
+- **交给 Claudian 处理 / 继续 Claudian 讨论** hands the selected material to a verified Claudian installation and reopens the same conversation later. **直接写入 Wiki** passes the source for direct synthesis. Both routes can also be chosen during import and from a discovery card.
+- **取消待处理** cancels a queued item before submission. **打开接续笔记**, **打开讨论记录**, **查看来源与覆盖**, **阅读 Wiki**, and **查看晋升结果** open the corresponding records and files when available. **从回执恢复** is for a conversation that cannot be reopened. The first recovery round reads the existing work. **准备 RAW 交接材料** prepares a manual handoff.
+- Read the reader edition in the Wiki you chose. Open the source dossier to check exact quotes, where they appear, and links to topics. **Wiki** checks the files against the material version and lets you find items by title or topic. Leave Wiki path blank to continue using fanos-raw in `08_LLM Wiki`. Existing handoffs keep their original paths.
+- Use **设置 → Claudian 接续** to verify the installed version. That check proves interface compatibility. Look at the corresponding state and files to confirm RAW registration, Wiki completion, or promotion. [Knowledge handoff and recovery](docs/knowledge-integration.md)
+
+### 信源 · Sources
+
+- **订阅中 / 已关闭** toggles collection and saves immediately. **看已收录更新** opens the most recent date with saved items for that source. **最近检查记录** shows individual checks. **最近失败** stays visible after recovery.
+- **Manage subscriptions and categories** lets you set display names, categories, on/off switches, check intervals, and catch-up. Set priority, keywords, and the maximum number of items checked for each source. You can also create or rename categories. Move sources out of a custom category before deleting it. Save your changes when you're done. Vaults connected to the same service share subscription settings.
+- **立即检查更新** checks saved enabled sources before their usual scheduled time. Use it after renewing access, then sync the results. **验证并保存YouTube密钥** verifies a key before storing it. **移除本地YouTube密钥** returns to the keyless fallback routes.
+
+### 设置 · Make it fit your own habits
+
+Set **Corpus path** and **Wiki path** separately in **Library and storage**. Use a vault-relative path or the full path to a dedicated folder. The corpus keeps the originals, reading text, progress, and recommendation records. To move a reading library out of the vault, use **Copy and switch**. Guanlan checks the copy before switching and keeps the original folder available.
+
+| Group | What you can change |
+| --- | --- |
+| **Library and storage** | Set the corpus and Wiki paths. New installations put the corpus alongside the vault and use `Guanlan Wiki` inside it. Upgrades keep your settings. |
+| **订阅连接与自动同步** (Connection and sync) | Service address, token, and automatic sync. The interval is 1–60 minutes and defaults to 5. Per-source collection intervals live in subscription management. They default to 60 minutes and range from 15–1440. |
+| **今日阅读与短导读** (Reading and short guides) | The 50-minute, three-item reading list can be set to 5–180 minutes and 1–5 items. Set your learning goals, model address, name, and key. Automatic AI picks start off, with one batch per day by default. Rediscover has its own daily limit. |
+| **Rediscover / Updates** | Set topics and keywords separately. Choose the daily Rediscover count, lookback window, and rotation. In Updates, choose the order and items shown first for each source. |
+| **Sources** | Set each source's check interval, check limit, keywords, priority, and category. |
+| **Discovery and interests** | Choose topics, search provider, keywords, and preferences. The daily target is 12 by default. You can choose 11–30. |
+| **Project Lens settings** | Set the types of projects and everyday uses you want to explore. Turn on daily generation here. |
+| **X账号与搜索** (X account and search) | Include or exclude X, and choose a free account connection or a paid provider. **连接X账号** opens a dedicated login window, and **检查X连接** shows connection state. |
+| **Claudian handoff** | Verify the installed version. Choose discussion or direct Wiki handoff for each item. |
+| **版本与更新** (Updates) | See the installed version. Check for and install community releases from Obsidian's Community plugins settings. |
+
+Edits are a draft until you click **Save settings**. Set categories per source in Sources. An agent can change the built-in category names, defaults, and scoring rules in source.
 
 ## Adapt it with your own agent
 

@@ -663,7 +663,8 @@ export class Workbench {
     const reading = el('section', 'sw-detail-section'); reading.append(el('h3', '', uiText("阅读进度")));
     let drafts = this.drafts.get(library);
     if (!drafts) { drafts = new Map(); this.drafts.set(library,drafts); }
-    const draft = drafts.get(key), progress = select(uiText("阅读状态"), Object.entries(progressLabels), draft?.progress ?? item.progress);
+    const draft = drafts.get(key);
+    const progress = select(uiText("阅读状态"), Object.entries(progressLabels).map(([value, label]) => [value, uiText(label)]), draft?.progress ?? item.progress);
     const position = el('input', 'sw-input'); position.placeholder = uiText("读到哪个标题、段落或页码"); position.setAttribute('aria-label', uiText("阅读位置")); position.maxLength = 1000; position.value = draft?.position ?? item.position;
     const savedLabel = el('small', 'sw-draft-label', draft ? uiText("有未保存的修改") : '');
     const remember = () => { if(progress.value===item.progress&&position.value===item.position){drafts.delete(key);savedLabel.textContent=uiText("阅读进度已保存");}else{drafts.set(key, { progress: progress.value as ReadingItem['progress'], position: position.value }); savedLabel.textContent = uiText("有未保存的修改");} };
