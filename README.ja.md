@@ -23,7 +23,7 @@ Guanlan Reader は、WeChat 公式アカウント、YouTube、Bilibili、その�
 
 1. **Obsidian デスクトップ版 1.13 以降**で、設定からコミュニティプラグインの一覧を開きます。**Guanlan Reader** を検索してインストールし、有効にします。 [コミュニティプラグインのページ](https://community.obsidian.md/plugins/source-workbench)
 2. 左側のレーダーアイコンを押します。**Library → Add material → Import file** で Markdown または SRT・VTT 字幕を選び、次の画面の **Import file** で確定します。試すだけなら短い Markdown を一つ作れば十分です。
-3. 取り込んだ資料のカードで **Read article** を押します。読んだ位置を残すには **Details → Reading progress** に見出しやページを入力し、**Save progress** を押します。詳細を開き直すと、保存した位置を確認できます。
+3. 取り込んだ資料の詳細で **Open reading note** を押します。一覧からは **Details** で詳細を開けます。読んだ位置を残すには **Reading progress** に見出しやページを入力し、**Save progress** を押します。詳細を開き直すと、保存した位置を確認できます。
 
 RSS の購読やウェブ記事の保存には収集サービスを使います。WeChat の公式アカウントを購読する場合は、アカウント単位の RSS が必要です。AI で知識ノートを作るには、別途 Claudian を使えます。一部の配信元やモデルは有料です。 [購読を設定する](#購読先を一つ追加する) · [Claudian を設定する](#記事を-claudian-に渡す)
 

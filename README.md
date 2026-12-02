@@ -23,7 +23,7 @@ Guanlan Reader brings updates from WeChat Official Accounts, YouTube, Bilibili, 
 
 1. In **Obsidian desktop 1.13 or later**, open **Settings → Community plugins → Browse**. Enable community plugins if Obsidian asks, then install and enable **Guanlan Reader**. [Community listing](https://community.obsidian.md/plugins/source-workbench)
 2. Click the radar icon in Obsidian's ribbon. In **Library → Add material → Import file**, choose a Markdown, SRT, or VTT file. Confirm with **Import file** in the next dialog. A Markdown file with two lines is enough to try it.
-3. On the item card, click **Read article**. To save your place, open **Details → Reading progress**, type a heading, paragraph, or page, and click **Save progress**. Reopen **Details** to see your saved position.
+3. After import, click **Open reading note** in the item's details. From the list, open **Details** to get there. To save your place, enter a heading, paragraph, or page under **Reading progress** and click **Save progress**. Reopen **Details** to see your saved position.
 
 For a feed or web article, set up the companion material service. A WeChat subscription needs the account's own RSS feed. For AI-assisted notes, add the optional Claudian plugin. Some feed and model providers charge for access. [Connect a feed](#connect-a-feed) · [Set up Claudian](#send-a-reading-to-claudian)
 
