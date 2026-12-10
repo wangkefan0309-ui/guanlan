@@ -8,10 +8,11 @@ export function dateTitle(day:string,today:string):string{
 function node<K extends keyof HTMLElementTagNameMap>(tag:K,cls:string,text=''){const result=document.createElement(tag);result.className=cls;result.textContent=text;return result;}
 function control(label:string,action:()=>void,key:string){const button=node('button','sw-calendar-button',label);button.type='button';button.dataset.focusKey=key;button.addEventListener('click',action);return button;}
 export function positionCalendar(panel:HTMLElement,scroller:HTMLElement){
+  const win=panel.ownerDocument?.defaultView??window;
   const viewport=scroller.getBoundingClientRect(),nav=scroller.querySelector<HTMLElement>('.sw-nav'),bounds=nav?.getBoundingClientRect();
-  const sticky=nav&&bounds&&getComputedStyle(nav).position==='sticky'&&bounds.width>=viewport.width*.75?bounds.height:0;
-  const top=Math.max(8,viewport.top)+sticky+8,bottom=Math.min(window.innerHeight,viewport.bottom)-8;
-  panel.style.maxHeight=`${Math.max(160,bottom-top)}px`;let rectangle=panel.getBoundingClientRect();if(rectangle.bottom>bottom)scroller.scrollTop+=rectangle.bottom-bottom;rectangle=panel.getBoundingClientRect();if(rectangle.top<top)scroller.scrollTop-=top-rectangle.top;
+  const sticky=nav&&bounds&&win.getComputedStyle(nav).position==='sticky'&&bounds.width>=viewport.width*.75?bounds.height:0;
+  const top=Math.max(8,viewport.top)+sticky+8,bottom=Math.min(win.innerHeight,viewport.bottom)-8;
+  panel.style.setProperty('--sw-calendar-max-h',`${Math.max(160,bottom-top)}px`);let rectangle=panel.getBoundingClientRect();if(rectangle.bottom>bottom)scroller.scrollTop+=rectangle.bottom-bottom;rectangle=panel.getBoundingClientRect();if(rectangle.top<top)scroller.scrollTop-=top-rectangle.top;
 }
 
 /** One shared calendar for publication dates and discovery batch dates. No reads or writes. */

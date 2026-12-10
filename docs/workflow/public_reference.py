@@ -168,7 +168,7 @@ def write_public_reference(original, root, workflow_dir, render_svg):
         charts = public_charts(original, english)
         output = workflow_dir / 'public' / lang
         output.mkdir(parents=True, exist_ok=True)
-        title = 'Guanlan workflow reference' if english else '观澜完整工作流与技术说明'
+        title = 'Tidepool workflow & companion service reference' if english else '潮池（Tidepool）工作流与伴侣服务参考'
         back = link('README.md' if english else 'README.zh-CN.md', 'Project README' if english else '返回项目 README', output, root)
         switch = '[简体中文](../zh-CN/README.md)' if english else '[English](../en/README.md)'
         legend = (
@@ -176,8 +176,8 @@ def write_public_reference(original, root, workflow_dir, render_svg):
             if english else '绿色表示自动或规则步骤，金色表示用户操作或授权，紫色表示模型参与，蓝色表示保存，红色表示核验或保护。'
         )
         intro = (
-            'The seven diagrams below document the v0.22.5 design. For the current screens and workflow, see the project README or the [0.24.0 overview](readme-overview.svg).'
-            if english else '下方七张图记录 v0.22.5 的设计。当前入口和操作请看项目 README 或 [0.24.0 工作流总览](readme-overview.svg)。'
+            'For the default **Tidepool v1.0.0** pure-plugin workflow (zero backend required, isolated reading pool, highlights, reading cards, and topic Wiki), see the project README or the [v1.0.0 overview](readme-overview.svg). The seven detailed diagrams below document the optional companion service pipeline inherited from v0.22.5–0.24.0.'
+            if english else '关于 **潮池（Tidepool）v1.0.0** 默认的纯插件零后台工作流（独立信息池、沉浸阅读批注、精读卡与主题 Wiki），请优先查看项目 README 或 [v1.0.0 工作流总览](readme-overview.svg)。下方七张细化状态图保留用于说明可选伴侣采集服务与旧版管道的详细边界。'
         )
         lines = [f'# {title}', '', f'{back} · {switch}', '', intro, '', legend, '',
                  ' · '.join(f'[{chart["title"]}](#{chart["id"]})' for chart in charts), '']

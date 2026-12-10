@@ -1,4 +1,4 @@
-import { expect, it } from 'vitest';
+import { expect, it, vi } from 'vitest';
 import { AutoSync, type AutoSyncOutcome, type AutoSyncTarget } from '../src/core/auto-sync';
 
 it('打开与定时检查重叠只发一次，短时间重复打开不重复请求', async () => {
@@ -37,4 +37,32 @@ it('禁用或未配置不请求，卸载后不启动排队的新连接或更新�
   target = { key: 'two', run: async () => { calls++; return 'two'; } }; const next = sync.request();
   sync.stop(); release(); await Promise.all([first, next]); await sync.request();
   expect(calls).toBe(1); expect(outcomes.map(outcome => outcome.status)).toEqual(['running']);
+});
+it('系统时钟回拨后不误拦截下一次定时同步', async () => {
+  let calls = 0, now = 1_000_000;
+  const sync = new AutoSync(() => ({ key: 'clock', run: async () => `run-${++calls}` }), () => {}, () => now);
+  await sync.request(); expect(calls).toBe(1);
+  // Clock rolls back by 1 hour (elapsed < 0) -> must NOT stay stuck in the 15s debounce window
+  now = 1_000_000 - 3_600_000;
+  await sync.request(); expect(calls).toBe(2);
+});
+it('默认单调时钟在墙钟回拨 4 分 55 秒或 5 分钟后仍按周期准时触发同步', async () => {
+  vi.useFakeTimers();
+  try {
+    const start = new Date('2026-12-04T12:00:00.000Z').getTime();
+    vi.setSystemTime(start);
+    let calls = 0;
+    const sync = new AutoSync(() => ({ key: 'mono', run: async () => `run-${++calls}` }), () => {});
+    await sync.request(); expect(calls).toBe(1);
+    // Roll back wall clock by 4m55s (so after a full 5m interval wall-clock diff would only be +5s)
+    vi.setSystemTime(start - 295_000);
+    vi.advanceTimersByTime(300_000);
+    await sync.request(); expect(calls).toBe(2);
+    // Roll back wall clock by exactly 5m00s
+    vi.setSystemTime(Date.now() - 300_000);
+    vi.advanceTimersByTime(300_000);
+    await sync.request(); expect(calls).toBe(3);
+  } finally {
+    vi.useRealTimers();
+  }
 });

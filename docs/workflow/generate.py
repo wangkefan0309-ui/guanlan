@@ -217,7 +217,7 @@ def render_svg(chart, *, public=False):
             '<path d="M 1 80 H 1229" stroke="#dbe5e5"/>',
             '<rect x="33" y="25" width="5" height="31" rx="2" fill="#317963"/>',
             f'<text x="53" y="48" font-size="24" font-weight="700" fill="#203c42">{html.escape(chart["title"])}</text>',
-            '<text x="1182" y="47" text-anchor="end" font-size="14" font-weight="650" letter-spacing="2" fill="#4c6c6c">GUANLAN</text>',
+            '<text x="1182" y="47" text-anchor="end" font-size="14" font-weight="650" letter-spacing="2" fill="#4c6c6c">TIDEPOOL</text>',
         ]
     for edge in chart['edges']:
         rotation=''

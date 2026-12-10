@@ -1,19 +1,20 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 852 464" role="img" aria-labelledby="workflow-title" font-family="system-ui, Microsoft YaHei, Meiryo, sans-serif">
-<title id="workflow-title">从发现到阅读</title>
-<defs><marker id="tip" viewBox="0 0 12 12" refX="11" refY="6" markerWidth="8" markerHeight="8" orient="auto"><path d="M 1 1 L 11 6 L 1 11" fill="none" stroke="#627785" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></marker></defs>
-<rect x="1" y="1" width="850" height="462" rx="18" fill="#f7f9fb" stroke="#d4dfe7"/>
-<text x="27" y="43" fill="#1e3341" font-size="25" font-weight="750">从发现到阅读</text>
-<g fill="none" stroke="#627785" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
-<path d="M 150 159 V 188 H 702 V 159 M 426 159 V 188"/>
-<path d="M 292 188 V 222" marker-end="url(#tip)"/>
-<path d="M 212 315 V 353" marker-end="url(#tip)"/>
-<path d="M 398 395 H 451" marker-end="url(#tip)"/>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 880 476" role="img" aria-labelledby="workflow-title" font-family="system-ui, Microsoft YaHei, Microsoft JhengHei, Meiryo, Malgun Gothic, sans-serif">
+<title id="workflow-title">潮池 v1.0 · 从信息流入池到 5% 沉淀入库</title>
+<defs><marker id="tip" viewBox="0 0 12 12" refX="11" refY="6" markerWidth="8" markerHeight="8" orient="auto"><path d="M 1 1 L 11 6 L 1 11" fill="none" stroke="#537279" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></marker></defs>
+<rect x="1" y="1" width="878" height="474" rx="18" fill="#f7fafa" stroke="#cfe0e2"/>
+<text x="27" y="43" fill="#17343b" font-size="24" font-weight="750">潮池 v1.0 · 从信息流入池到 5% 沉淀入库</text>
+<g fill="none" stroke="#537279" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+<path d="M 155 159 V 188 H 725 V 159 M 440 159 V 188"/>
+<path d="M 310 188 V 222" marker-end="url(#tip)"/>
+<path d="M 594 268 H 572" stroke-dasharray="5 4" marker-end="url(#tip)"/>
+<path d="M 230 315 V 356" marker-end="url(#tip)"/>
+<path d="M 546 402 H 594" marker-end="url(#tip)"/>
 </g>
-<rect x="26" y="70" width="248" height="89" rx="12" fill="#fff" stroke="#27614e" stroke-opacity=".45"/><text x="42" y="98" fill="#27614e" font-size="19" font-weight="700">固定订阅</text><text x="42" y="122" fill="#374753" font-size="14.5">材料服务检查更新</text><text x="42" y="141" fill="#374753" font-size="14.5">再同步到 Obsidian</text>
-<rect x="302" y="70" width="248" height="89" rx="12" fill="#fff" stroke="#27614e" stroke-opacity=".45"/><text x="318" y="98" fill="#27614e" font-size="19" font-weight="700">远眺</text><text x="318" y="122" fill="#374753" font-size="14.5">收录想保留的推荐</text>
-<rect x="578" y="70" width="248" height="89" rx="12" fill="#fff" stroke="#27614e" stroke-opacity=".45"/><text x="594" y="98" fill="#27614e" font-size="19" font-weight="700">手动添加</text><text x="594" y="122" fill="#374753" font-size="14.5">粘贴文章链接，或导入本地文件</text>
-<rect x="26" y="222" width="532" height="93" rx="12" fill="#e5f0fb" stroke="#244e75" stroke-opacity=".45"/><text x="42" y="250" fill="#244e75" font-size="19" font-weight="700">资料库</text><text x="42" y="274" fill="#374753" font-size="14.5">读已存正文或打开原文，记下读到哪里</text>
-<rect x="578" y="222" width="248" height="93" rx="12" fill="#f1eafb" stroke="#57347c" stroke-opacity=".45"/><text x="594" y="250" fill="#57347c" font-size="19" font-weight="700">见微</text><text x="594" y="274" fill="#374753" font-size="14.5">单独生成每日项目拆解</text><text x="594" y="293" fill="#374753" font-size="14.5">使用材料服务和模型</text>
-<rect x="26" y="353" width="372" height="83" rx="12" fill="#fff6e6" stroke="#68481b" stroke-opacity=".45"/><text x="42" y="381" fill="#68481b" font-size="19" font-weight="700">可选 · 交给 Claudian</text><text x="42" y="405" fill="#374753" font-size="14.5">先讨论再确认写入，或直接归纳</text>
-<rect x="451" y="353" width="375" height="83" rx="12" fill="#e5f0fb" stroke="#244e75" stroke-opacity=".45"/><text x="467" y="381" fill="#244e75" font-size="19" font-weight="700">知识库（Wiki）</text><text x="467" y="405" fill="#374753" font-size="14.5">读者稿、引用和主题链接</text>
+<rect x="26" y="70" width="258" height="89" rx="12" fill="#fff" stroke="#22615c" stroke-opacity=".45"/><text x="42" y="98" fill="#22615c" font-size="18.5" font-weight="700">直接订阅</text><text x="42" y="122" fill="#374753" font-size="13.8">RSS · YouTube · 播客 · 公众号</text><text x="42" y="141" fill="#374753" font-size="13.8">纯插件同步，默认零后台</text>
+<rect x="311" y="70" width="258" height="89" rx="12" fill="#fff" stroke="#22615c" stroke-opacity=".45"/><text x="327" y="98" fill="#22615c" font-size="18.5" font-weight="700">剪藏与导入</text><text x="327" y="122" fill="#374753" font-size="13.8">粘贴任意网页链接抓全文</text><text x="327" y="141" fill="#374753" font-size="13.8">或导入 MD / SRT / VTT</text>
+<rect x="596" y="70" width="258" height="89" rx="12" fill="#fff" stroke="#5a3d85" stroke-opacity=".45"/><text x="612" y="98" fill="#5a3d85" font-size="18.5" font-weight="700">发现与源码拆解</text><text x="612" y="122" fill="#374753" font-size="13.8">每日跨界精选，与基于真实</text><text x="612" y="141" fill="#374753" font-size="13.8">源码树的 GitHub 拆解</text>
+<rect x="26" y="222" width="544" height="93" rx="12" fill="#e6f3f2" stroke="#1d5457" stroke-opacity=".45"/><text x="42" y="250" fill="#1d5457" font-size="18.5" font-weight="700">独立信息池 · 沉浸阅读器（不污染 Vault）</text><text x="42" y="274" fill="#374753" font-size="13.8">正文留在插件隔离池，不往笔记树灌噪音</text><text x="42" y="293" fill="#374753" font-size="13.8">支持划词高亮、边注、一键抓全文与多模型伴读</text>
+<rect x="596" y="222" width="258" height="93" rx="12" fill="#f6f7f9" stroke="#5a6b75" stroke-opacity=".45"/><text x="612" y="250" fill="#5a6b75" font-size="18.5" font-weight="700">可选 · 伴侣采集服务</text><text x="612" y="274" fill="#374753" font-size="13.8">仅需后台常驻或旧版通道</text><text x="612" y="293" fill="#374753" font-size="13.8">按需在高级设置中开启</text>
+<rect x="26" y="356" width="520" height="92" rx="12" fill="#fff7e8" stroke="#7a5118" stroke-opacity=".45"/><text x="42" y="384" fill="#7a5118" font-size="18.5" font-weight="700">整理入库 · 5% 精华沉淀</text><text x="42" y="408" fill="#374753" font-size="13.8">一键生成干净 Markdown 精读卡、融入主题 Wiki</text><text x="42" y="427" fill="#374753" font-size="13.8">或开放交接给 Claudian / 任意外部 Agent</text>
+<rect x="596" y="356" width="258" height="92" rx="12" fill="#e6effb" stroke="#234c78" stroke-opacity=".45"/><text x="612" y="384" fill="#234c78" font-size="18.5" font-weight="700">你的 Obsidian 笔记库</text><text x="612" y="408" fill="#374753" font-size="13.8">只留原生双链笔记</text><text x="612" y="427" fill="#374753" font-size="13.8">与可追溯 YAML 来源</text>
 </svg>

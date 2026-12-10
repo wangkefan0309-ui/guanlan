@@ -1,8 +1,8 @@
-# Guanlan workflow reference
+# Tidepool workflow & companion service reference
 
 [Project README](../../../../README.md) · [简体中文](../zh-CN/README.md)
 
-The seven diagrams below document the v0.22.5 design. For the current screens and workflow, see the project README or the [0.24.0 overview](readme-overview.svg).
+For the default **Tidepool v1.0.0** pure-plugin workflow (zero backend required, isolated reading pool, highlights, reading cards, and topic Wiki), see the project README or the [v1.0.0 overview](readme-overview.svg). The seven detailed diagrams below document the optional companion service pipeline inherited from v0.22.5–0.24.0.
 
 Green marks automatic or rule-based steps. Gold is user input or permission, purple is model work, blue is persistence, and red is verification or a safeguard.
 

@@ -1,0 +1,21 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100" width="100" height="100" role="img" aria-labelledby="title">
+  <title id="title">Tidepool</title>
+  <defs>
+    <linearGradient id="pool" x1="0" y1="0" x2="1" y2="1" gradientUnits="objectBoundingBox">
+      <stop offset="0" stop-color="#2c5d63"/>
+      <stop offset="1" stop-color="#14323b"/>
+    </linearGradient>
+    <radialGradient id="glow" cx="50%" cy="46%" r="48%">
+      <stop offset="0" stop-color="#8be0cf" stop-opacity="0.22"/>
+      <stop offset="1" stop-color="#8be0cf" stop-opacity="0"/>
+    </radialGradient>
+  </defs>
+  <rect x="2" y="2" width="96" height="96" rx="24" fill="url(#pool)" stroke="#4c8488" stroke-width="2"/>
+  <circle cx="50" cy="50" r="40" fill="url(#glow)"/>
+  <g fill="none" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M18 54c8-9 18-9 26 0s18 9 26 0c4-4.5 8-6.5 12-6.5" stroke="#9be4d5" stroke-width="5.2"/>
+    <path d="M22 69c7-6.5 15-6.5 22 0s15 6.5 22 0c3.5-3.2 7.5-4.8 12-4.8" stroke="#6ec5b8" stroke-width="4.6" stroke-opacity="0.88"/>
+    <path d="M28 38a26 26 0 0 1 44 0" stroke="#9be4d5" stroke-width="4.4" stroke-opacity="0.72"/>
+    <circle cx="50" cy="36" r="7.5" fill="#ffe1a6" stroke="none"/>
+  </g>
+</svg>

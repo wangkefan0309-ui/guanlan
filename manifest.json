@@ -1,9 +1,9 @@
 {
   "id": "source-workbench",
-  "name": "Guanlan Reader",
-  "version": "0.24.0",
+  "name": "Tidepool",
+  "version": "1.0.0",
   "minAppVersion": "1.13.0",
-  "description": "Follow sources, read selected articles and videos, and save them to a local reading library.",
-  "author": "Silas",
+  "description": "Read from a local pool outside your vault's note tree and distill highlights into Markdown notes.",
+  "author": "Fan",
   "isDesktopOnly": true
 }

@@ -127,7 +127,8 @@ export class Workbench {
     this.showLoading();
     root.addEventListener('pointerdown',this.holdPointer,true);
     root.addEventListener('keydown', this.cancelDelete);
-    window.addEventListener('pointerup',this.releasePointer,true);window.addEventListener('pointercancel',this.releasePointer,true);
+    const win = root.ownerDocument?.defaultView ?? window;
+    win.addEventListener('pointerup',this.releasePointer,true);win.addEventListener('pointercancel',this.releasePointer,true);
   }
 
   hasUnsavedProgress(library: ReadingLibrary) { return !!this.drafts.get(library)?.size; }
@@ -549,7 +550,7 @@ export class Workbench {
       if (!visible.length){const empty=el('div');this.emptyReading(empty);children.append(empty);}
       const cardFor=(item:ReadingItem)=>this.materialCard(item, library, () => {
         this.selected = itemKey(item); this.expanded.clear(); draw();
-        if (getComputedStyle(list).display === 'none'){const navHeight=this.root.querySelector('.sw-nav')?.getBoundingClientRect().height??0;detail.style.scrollMarginTop=`${navHeight+16}px`;detail.scrollIntoView({ block: 'start' });detail.querySelector<HTMLButtonElement>('.sw-detail-top button')?.focus({preventScroll:true});}
+        if ((this.root.ownerDocument?.defaultView ?? window).getComputedStyle(list).display === 'none'){const navHeight=this.root.querySelector('.sw-nav')?.getBoundingClientRect().height??0;detail.style.setProperty('--sw-detail-scroll-margin',`${navHeight+16}px`);detail.scrollIntoView({ block: 'start' });detail.querySelector<HTMLButtonElement>('.sw-detail-top button')?.focus({preventScroll:true});}
       });
       if(grouped)for(const[id,entries]of groups){const group=el('section','sw-update-group'),name=this.host.sources.find(source=>source.registry_id===id)?.display_name??entries[0]!.source;
         group.dataset.sourceId=id;const heading=el('h3','sw-update-group-title');heading.append(el('span','sw-update-source-name',name),el('span','sw-update-source-count',uiText("{0} 项更新", entries.length)));group.append(heading);const expanded=this.expandedSources.has(`${this.updateDate}:${id}`);

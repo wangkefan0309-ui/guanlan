@@ -3,6 +3,8 @@ import { promises as fs } from 'node:fs';
 import { z } from 'zod';
 import { checkReadingPath, hash, stateSchema } from '../core/model';
 import { knowledgeExtraction } from '../core/knowledge';
+import { bodyFromReadingNote } from '../core/library';
+import { assembleItem, checkBodyPath, poolIndexSchema } from '../core/pool-storage';
 import { DiskArchive, contains, safeChain } from './disk-archive';
 
 const digest=z.string().regex(/^[a-f0-9]{64}$/);
@@ -33,7 +35,8 @@ export async function copyVaultCorpus(vault:string, root:string, archive:DiskArc
   };
   const initial = await read(index);
   await walk(source,root);
-  const state = stateSchema.parse(JSON.parse(initial.toString('utf8')));
+  const raw = JSON.parse(initial.toString('utf8'));
+  const state = raw?.schema === 2 ? poolIndexSchema.parse(raw) : stateSchema.parse(raw);
   const materials=[...state.items,...state.trash.map(entry=>entry.item)];
   const expected=(logical:string,sha?:string)=>{
     checkReadingPath(root,logical);
@@ -45,6 +48,10 @@ export async function copyVaultCorpus(vault:string, root:string, archive:DiskArc
   for(const item of materials){
     expected(item.path);
     if(item.originalPath)expected(item.originalPath,item.originalHash);
+    if('bodyPath' in item && item.bodyPath !== undefined){
+      checkBodyPath(root,item.bodyPath);
+      expected(item.bodyPath, item.bodyHash);
+    }
   }
   const replacements=new Map<string,Buffer>(), preserved=new Map<string,Buffer>();
   const sourceHashes=new Map<string,string>();
@@ -58,7 +65,16 @@ export async function copyVaultCorpus(vault:string, root:string, archive:DiskArc
     sourceHashes.set(receipt.textPath,actual);
     if(actual===receipt.textHash)continue;
     const item=materials.find(item=>item.id===receipt.id&&item.version===receipt.version);
-    const restored=item&&Buffer.from(knowledgeExtraction(item));
+    let restored: Buffer | undefined;
+    if (item && 'body' in item) restored = Buffer.from(knowledgeExtraction(item));
+    else if (item) {
+      const shard = item.bodyPath && entries.has(item.bodyPath) ? item.bodyPath : undefined;
+      const from = shard ?? item.path;
+      const contents = await read(from);
+      expected(from, await hash(contents));
+      const body = shard ? contents.toString('utf8') : bodyFromReadingNote(item, contents.toString('utf8'));
+      restored = Buffer.from(knowledgeExtraction(assembleItem(item, body)));
+    }
     if(!restored||await hash(restored)!==receipt.textHash)throw new Error('接续提取稿无法从同版本重建 '+receipt.textPath);
     replacements.set(receipt.textPath,restored);
     preserved.set(`${root}/迁移保留/${actual}-${path.basename(receipt.textPath)}`,snapshot);

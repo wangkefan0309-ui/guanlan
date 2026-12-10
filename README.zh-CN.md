@@ -1,160 +1,148 @@
 <p align="center">
-  <img src="docs/assets/guanlan-radar.svg" alt="" width="84" height="84">
+  <img src="docs/assets/tidepool-logo.svg" alt="潮池 Tidepool" width="84" height="84">
 </p>
 
-<h1 align="center">观澜 · Obsidian 信息源工作台</h1>
+<h1 align="center">潮池（Tidepool）· 把信息流留在隔离池，只沉淀值得入库的 5%</h1>
 
-<p align="center">汇百川，见新知。把关注的更新、选读和知识笔记汇聚在一起，并通过与 AI Agent 的协作进行知识沉淀，让打造你的 Obsidian 个人知识库更加高效。</p>
+<p align="center"><em>把互联网的潮水留在池中，只带走值得入库的贝壳。</em><br>一款面向 Obsidian 的本地优先信息源与精读工作台。纯插件零后台即可订阅 RSS、YouTube、播客与剪藏网页；原始信息流留在独立隔离池，不污染笔记库，只有经你划线与思考沉淀的精读卡和主题 Wiki 才写入 Vault。</p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/version-v0.24.0-31595b" alt="版本: v0.24.0">
+  <img src="https://img.shields.io/badge/version-v1.0.0-22615c" alt="版本: v1.0.0">
   <img src="https://img.shields.io/badge/Obsidian-desktop%201.13%2B-7454aa" alt="Obsidian: 桌面版 ≥ 1.13">
+  <img src="https://img.shields.io/badge/%E7%BA%AF%E6%8F%92%E4%BB%B6-%E9%BB%98%E8%AE%A4%E9%9B%B6%E5%90%8E%E5%8F%B0-2c5d63" alt="纯插件：默认零后台">
+  <img src="https://img.shields.io/badge/license-MIT-4c6c6c" alt="许可证: MIT">
 </p>
 
 <p align="center">
-  <a href="README.md">English</a> · <a href="README.ja.md">日本語</a> · <a href="#快速上手">快速上手</a> · <a href="#0240-更新了什么">0.24.0 更新</a> · <a href="#接入订阅与-ai">接入订阅与 AI</a> · <a href="#界面使用指南">界面指南</a> · <a href="#为什么要做观澜">为什么要做观澜</a>
+  <a href="README.md">English</a> · <a href="README.zh-TW.md">繁體中文</a> · <a href="README.ja.md">日本語</a> · <a href="README.ko.md">한국어</a> · <a href="README.de.md">Deutsch</a>
+</p>
+<p align="center">
+  <a href="#快速上手">快速上手</a> · <a href="#100-带来了什么">1.0.0 更新</a> · <a href="#界面使用指南">界面指南</a> · <a href="#ai-模型与可选能力">AI 与可选配置</a> · <a href="#为什么要做潮池">为什么要做潮池</a>
 </p>
 
-作为一款 Obsidian 插件，观澜可以把公众号、YouTube、B 站和其他 RSS 的更新汇集到 Obsidian 里。只要打开一个工作台，就能看到自己关注的作者或博主发布了什么、挑几篇阅读，或者找回以前收藏的内容。**读完一篇文章后，一键直达 Claudian，把材料交给 Obsidian 里的 AI Agent 处理。**
+**潮池（Tidepool，原「观澜 / Guanlan Reader」）** 把 RSS/Atom、播客、YouTube 频道、公众号单号 RSS 和网页剪藏汇聚到 Obsidian 的一个安静工作台里——**默认无需安装或启动任何外部后台服务**。你可以在隔离信息池里安心阅读、划词高亮、记边注，或随时呼出侧边 AI 伴读；只有真正留下共鸣的那 5%，才整理成干净的原生 Markdown 精读卡、融入主题 Wiki，或一键交给 Claudian 及任意外部 Agent 继续深挖。
 
 ## 快速上手
 
-**先导入一份自己的 Markdown。** 观澜本身免费，导入、阅读和保存进度用插件就能完成。
+**零后台、零配置门槛，不填 API Key 也能完整当免费本地阅读器使用。**
 
-1. 打开 **Obsidian 桌面版（1.13 或更新）→ 设置 → 第三方插件 → 浏览**，按提示启用第三方插件，搜索 **Guanlan Reader**，安装并启用。 [Obsidian 社区条目](https://community.obsidian.md/plugins/source-workbench)
-2. 点左侧雷达图标，打开「**资料库 → 添加材料 → 导入文件**」。选一份 Markdown 或 SRT、VTT 字幕，再点弹窗里的「**确认导入**」。手边没有文件时，可以先建一份写两句。
-3. 导入后，在材料详情点「**打开正文笔记**」。如果回到了列表，点「**查看详情**」即可。要记下读到哪，在「**阅读进度**」填标题、段落或页码，再点「**保存进度**」。重新打开详情可以看到「上次读到」。
+1. 打开 **Obsidian 桌面版（1.13 或更新）→ 设置 → 第三方插件 → 浏览**，搜索 **Tidepool**（原 Guanlan Reader，插件 ID 保持 `source-workbench`），安装并启用。 [Obsidian 社区条目](https://community.obsidian.md/plugins/source-workbench)
+2. 点左侧栏潮池图标打开工作台。首次进入可直接勾选预设兴趣包，或在「**订阅**」粘贴任意 RSS / Atom / 播客 / YouTube 频道链接点击「**全部同步**」；也可以在「**今日**」顶部的快捷栏粘贴任意文章链接按回车直接剪藏全文，或导入本地 Markdown / SRT / VTT 文件。
+3. 点击文章进入内置**沉浸阅读器**：划词即可高亮或写边注（完整保留系统 `Ctrl+C` 复制），遇到摘要源可点一键「**抓取全文**」，按 `F` 进入真全屏。读完觉得值得长期留存时，打开右侧「**整理入库**」生成精读卡、融入主题 Wiki，或点击「**复制全文与批注**」/「**交给 Claudian**」。
 
-想追一条 RSS 或收录网页，需要联网的材料服务；追公众号还要该账号的单号 RSS。想让 AI 把文章整理成知识笔记，可以另装 Claudian。部分 RSS 和模型供应商会收费。 [接上一条订阅](#接上一条订阅) · [配置 Claudian](#把一篇文章交给-claudian)
+> **从观澜 0.24.0 升级？** 潮池保留了完全一致的插件 ID（`source-workbench`）与作者署名（`Fan`）。在社区市场原地更新到 `1.0.0` 时，你原有的配置、外置语料库路径、已存材料、批注与阅读进度**零迁移、零丢失**；如仍需自建伴侣采集服务，可在「设置 → 高级」继续连接。
 
-## 0.24.0 更新了什么
+## 1.0.0 带来了什么
 
-- **见微**每天可以拆解一个近期受关注的项目，讲它解决什么问题、平时怎么用，以及自己做项目时可以学哪一步，附项目链接和 README 原句。
-- **远眺**从订阅之外的公开站点找内容，接入 X 后也会看相关讨论。默认每天 12 条，可设为 11–30 条，页面会显示还差几条。
-- **语料库和知识库可以分别选目录。** 原件和正文放在语料库，Claudian 交付的读者稿、引文档案和主题页放在你指定的知识库。
-- **来讯、拾遗和信源多了些可调的地方。** 来讯能改排序、题材和关键词，拾遗能设每天几篇、回看多久，信源能逐个设置优先级和每轮检查数量。
+- **纯插件零后台默认架构**：插件内置 RSS / Atom / 播客 / YouTube / 公众号单号 RSS 直连同步、网页正文剪藏与 OPML 导入导出，新用户装完即用，不再强制启动 Node.js 后台。
+- **信息池（流）与知识库（存）物理隔离**：新安装默认将未筛选的原始文章存放在 `<vault.configDir>/plugins/source-workbench/pool/`（Schema v2 轻量索引 + 分片正文懒加载），绝不往你的 Obsidian 笔记目录灌垃圾文件；只有沉淀出的精读卡与主题 Wiki 才以干净原生 Markdown + YAML 溯源写入 Vault。
+- **全新原生工作台与沉浸阅读器**：砍掉厚重的 196px 左侧栏，换上清爽单行原生顶栏（`今日 | 发现 | 资料库 | 订阅` + 右侧剪藏/同步/帮助/设置）；内置静态安全 Markdown 渲染器（支持 GFM 表格、零可执行脚本风险）、W3C 划词高亮与边注、YouTube 封面按需播与三级字幕联动（InnerTube → 本机 `yt-dlp` → 手动导入 SRT/VTT）、摘要源一键/单源自动抓全文、真全屏（`F`）与窄屏覆层抽屉。
+- **多协议 AI 伴读与 5% 精华沉淀**：原生支持 `openai-chat`、`anthropic-messages` 与 `gemini-content` 三套协议，内置 8 家服务商预设（OpenAI、Anthropic、Gemini、DeepSeek、OpenRouter、硅基流动、Kimi、Ollama 及自定义接口）与连接测试；支持侧边 AI 伴读、一键高信噪比精读卡、多页主题 Wiki 智能融合，以及不锁死工作流的开放协作入口（一键复制全文与批注 / 交接 Claudian）。
+- **跨界发现 & GitHub 源码级拆解 2.0**：每日跨界好文精选，以及拉取固定 Commit 源码树、README 与依赖清单生成的真实源码级开源项目拆解。
+- **大源稳定性与社区规范**：XML/HTML 解析全线迁移至 `fast-xml-parser`（超过 1 MB 自动切入隔离 Web Worker，根治超大播客 XML 崩溃问题）+ `htmlparser2`，通过 `eslint-plugin-obsidianmd` 零警告门禁。
 
 ## 界面使用指南
 
-以下截图取自桌面版 Obsidian 中的 0.24.0 演示库。界面可以跟随 Obsidian，也可以选简体中文或英语。每日栏目按北京时间切换。
+以下截图均在 **Obsidian 桌面版 1.15.1** 中使用 **潮池 1.0.0** 实机拍摄。界面自动跟随 Obsidian 语言，也可在设置里手动切换简体中文或英语。
 
-### 资料库
+### 今日与沉浸阅读器
 
-「**藏卷**」按标题、分类、来源或阅读状态找回已存材料。带网址的文章可以在详情点「**打开原文**」，也可以点卡片的「**阅读正文**」打开保存在本地的笔记。「**续思**」里可以找 Claudian 整理后的读者稿和引文档案。
+在「**今日**」浏览最新订阅或粘贴链接一键剪藏，右侧直接进入沉浸阅读器。划词高亮与边注自动落盘；值得沉淀时展开右侧「**整理入库**」抽屉，一键生成精读卡、融入主题 Wiki，或直接复制带批注上下文交给外部 AI。
 
-![藏卷中一篇带来源链接的已存文章，显示打开原文和上次阅读位置](docs/assets/readme-0.24/library-zh.png)
+![潮池今日页与沉浸阅读器：展示单行原生顶栏、GFM 表格、划词高亮与右侧整理入库抽屉](docs/assets/readme-1.0/reader-zh.png)
 
-「**添加材料**」也支持 HTML 和 PDF，材料服务可以从 HTML 和带文本层的 PDF 中提取正文。 [导入格式和数据去向](docs/data-and-network.md#中文)
+### 资料库与摘要抓全文
 
-### 今日
+在「**资料库**」按阅读状态、来源、类型、时间与 6 种排序方式快速定位隔离池中的任何内容。遇到只给摘要的 RSS 源，标题下方会出现轻量的「**抓取全文**」条，一键原地升级正文并保留已有阅读进度和批注。
 
-| 页面 | 可以做什么 |
-| --- | --- |
-| **来讯** | 按作者发布日期看订阅更新，或打开「今日阅读」，按当天的阅读时间选几篇。 |
-| **远眺** | 找关注列表外的文章、视频和讨论。文章推荐卡上的「打开原链接」访问原站，「收录正文」把取得的正文保存到资料库。 |
-| **拾遗** | 从已保存的旧未读里轮换几篇，回去接着读。 |
-| **见微** | 看一个项目怎么做，找到原项目、使用例子和原文引句。 |
+![潮池资料库：展示四维筛选排序栏与摘要文章的一键抓取全文入口](docs/assets/readme-1.0/library-zh.png)
 
 <details>
-<summary>看远眺截图</summary>
+<summary>查看「发现」截图（跨界精选 & GitHub 源码拆解）</summary>
 
-![远眺里的每日推荐、题材筛选，以及打开原链接和收录正文的按钮](docs/assets/readme-0.24/discover-zh.png)
+![潮池发现页：展示跨界精选卡片与 GitHub 拆解切签](docs/assets/readme-1.0/discover-zh.png)
 
 </details>
 
 <details>
-<summary>看见微截图</summary>
+<summary>查看「订阅」截图（纯插件直连与单源自动抓全文）</summary>
 
-![见微用实际项目举例，报告里有打开项目的按钮和 README 原句](docs/assets/readme-0.24/project-zh.png)
+![潮池订阅页：展示 RSS、YouTube、播客管理、OPML 导入导出与单源自动抓全文开关](docs/assets/readme-1.0/sources-zh.png)
 
 </details>
-
-### 信源
-
-在「**信源**」添加或暂停订阅，查看上次检查结果。「**检查并同步**」会检查符合条件的订阅并同步，「**同步已采集材料**」只把材料服务已有的内容带进来。
 
 ## 完整工作流
 
-[![订阅、远眺和手动添加进入资料库。可选 Claudian 接续，见微单独生成。](docs/workflow/public/zh-CN/readme-overview.svg)](docs/workflow/public/zh-CN/readme-overview.svg)
+[![潮池 v1.0 工作流：订阅直连、剪藏导入与跨界发现进入插件独立信息池，经沉浸阅读批注后仅把 5% 精华沉淀为 Vault 精读卡与主题 Wiki。](docs/workflow/public/zh-CN/readme-overview.svg)](docs/workflow/public/zh-CN/readme-overview.svg)
 
-固定订阅、从远眺里选中要留的推荐，以及手动导入的材料，都可以进入 Obsidian 的阅读库。后台负责采集与增量传递，插件负责保存、选读和阅读进度。远眺里的链接也可以直接打开，见微单独生成项目报告。哪一篇要交给 Claudian 接着整理，由你来决定。 [打开流程大图](docs/workflow/public/zh-CN/readme-overview.svg)
+订阅更新、网页剪藏、本地文件与发现收藏全部先落入独立信息池；你在池中阅读、划词、伴读，不会给 Vault 增加任何噪音。只有你明确选择沉淀的内容，才会变成干净的原生 Markdown 精读卡或主题 Wiki 写入笔记库。 [打开流程大图](docs/workflow/public/zh-CN/readme-overview.svg) · [可选伴侣服务细化参考](docs/workflow/public/zh-CN/README.md)
 
-## 接入订阅与 AI
+## AI 模型与可选能力
 
-**材料服务**是和插件配套的程序，负责抓取订阅和网页，可以和 Obsidian 跑在同一台电脑上。远眺的公开站点获取和见微需要 **0.24.0 或更新的材料服务**。
+每项能力按需开启，不绑架你的工作流，也不强迫任何云端订阅。
 
 | 想做什么 | 需要准备什么 |
 | --- | --- |
-| 追 RSS 或支持的平台、导入网页、获取公开视频字幕 | 启动材料服务。订阅和网页提取无需模型。 |
-| 从公开网站获得远眺推荐 | 启动材料服务。可再接模型排序，也可以接入 X 扩展来源。 |
-| 生成见微报告 | 启动材料服务，并连接一个模型。 |
-| 生成 AI 短导读 | 在「设置 → 今日阅读与短导读」连接模型。 |
-| 把一份阅读材料整理进知识库 | 启用兼容的 Claudian，并在 Claudian 里配置它使用的模型。 |
+| 订阅 RSS / 播客 / YouTube、剪藏网页、沉浸阅读、划词高亮与边注 | **仅插件即可** — 无需 API Key，无需后台服务。 |
+| 侧边 AI 伴读、一键生成精读卡、主题 Wiki 融合、跨界精选、GitHub 源码拆解 | 在「**设置 → AI 模型**」配置任意兼容模型（支持 OpenAI、Anthropic、Gemini、DeepSeek、OpenRouter、硅基流动、Kimi、Ollama 或自定义）。 |
+| 把文章交给 Claudian 或其他外部 Agent 继续处理 | 在「**整理入库**」抽屉直接点「**复制全文与批注**」粘给任意 AI；或安装 [Claudian](https://github.com/YishenTu/claudian#requirements) 一键交接会话。 |
+| 关掉 Obsidian 后常驻采集、B 站 RSSHub 或免费 X 探索 | 可选：按需运行自建伴侣采集服务，并在「**设置 → 高级**」中连接。 |
 
-### 接上一条订阅
+### 连接 AI 模型（可选）
 
-1. 下载并解压 [0.24.0 源码 ZIP](https://github.com/wangkefan0309-ui/guanlan/archive/refs/tags/0.24.0.zip)。安装 **Node.js 22.13 或更新版本**后，在含有 `package.json` 的文件夹打开终端，运行下面两行，让服务保持运行。
+1. 打开 **Obsidian 设置 → Tidepool → AI 模型**。
+2. 选择内置服务商预设（如 DeepSeek、OpenAI、Anthropic、Gemini 或本地 Ollama）或自定义接口，填入 API Key 与模型名。
+3. 点「**测试连接**」确认连通后，点击「**保存设置**」。
+4. 在「**知识沉淀路径**」确认精读卡与主题 Wiki 目录（默认 `Guanlan/Readings` 与 `Guanlan/Wiki`，系统会自动校验路径隔离，避免与信息池或配置目录重叠）。
+
+<details>
+<summary>可选：运行自建伴侣采集服务（仅需后台常驻或 0.24.0 旧工作流时）</summary>
+
+v1.0.0 默认不需要伴侣服务。只有在需要后台定时轮询、B 站 RSSHub 采集、服务端 PDF 提取或免费 X 搜索时才需启动：
+
+1. 下载并解压 [1.0.0 源码 ZIP](https://github.com/wangkefan0309-ui/guanlan/archive/refs/tags/1.0.0.zip)。安装 **Node.js 22.13 或更新版本**后，在项目目录运行：
 
    ```sh
    npm ci
    npm run dev:server
    ```
 
-2. 在观澜「**设置 → 订阅连接与自动同步**」填写默认地址 `http://127.0.0.1:27183` 和源码目录 `.local/server/token.txt` 里的令牌，点「**检查服务连接**」，再点「**保存配置**」。
-3. 打开「**信源 → 添加来源**」，贴一条 RSS/Atom 地址，例如 `https://news.mit.edu/rss/feed`，或先选平台再输入账号、频道或 Feed。点「**识别来源**」，再点「**添加订阅**」。
-4. 点「**检查并同步**」。来源卡片的「**看已收录更新**」会打开最近一次有材料的日期。检查成功也可能没有新条目，默认只收录北京时间当天发布的内容。
+2. 在「**设置 → Tidepool → 高级（自建采集服务）**」开启伴侣服务，填入 `http://127.0.0.1:27183` 与 `.local/server/token.txt` 中的令牌，测试连接并保存。 [采集与伴侣服务说明](docs/collection-setup.md) · [Windows 常驻采集](docs/local-automation.md)
 
-在新搭的测试服务里，如果想试收订阅源已有的旧文章，可以到「**管理订阅与分类 → 订阅取材范围**」选「**订阅源当前提供的全部内容**」，再点「**保存订阅配置**」。这个设置对该服务里的所有订阅生效。
+</details>
 
-想试远眺，在「**今日 → 远眺**」点「**发现新内容**」。想生成项目报告，先到「**设置 → 今日阅读与短导读**」连接模型，再去「**今日 → 见微**」点「**生成今日拆解**」。
+<details>
+<summary>从 GitHub Releases 手动安装</summary>
 
-### 把一篇文章交给 Claudian
+从 [GitHub Releases](https://github.com/wangkefan0309-ui/guanlan/releases/latest) 下载 `manifest.json`、`main.js`、`styles.css`，放入 Vault 内 `.obsidian/plugins/source-workbench/` 目录，再在第三方插件列表中启用 **Tidepool**。如需自行构建，运行 `npm ci && npm run build`，产物在 `dist/plugin/`。 [安装与更新说明](docs/plugin-updates.md)
 
-Claudian 是独立的 Obsidian 插件。安装并启用后，先在 Claudian 里把 Agent 和模型配通，再回到观澜验证。 [Claudian 安装说明（英文）](https://github.com/YishenTu/claudian#requirements)
+</details>
 
-1. 在观澜打开「**设置 → Claudian 接续 → 验证 Claudian 接续**」。
-2. 打开一份材料的详情，选「**交给 Claudian 处理**」先讨论，或选「**直接写入 Wiki（不讨论）**」归纳。视频需要先取得字幕或导入 SRT、VTT。
-3. 写入之后在「**资料库 → 续思**」找读者稿和引文档案。读到想核对的一句，可以回查原文和位置。
-
-在「**设置 → 阅读目录与文件保存**」分别填写「**语料库路径**」和「**知识库路径**」。新安装默认把语料放在 Vault 同级目录，在 Vault 内使用 `Guanlan Wiki`，两个位置都可以改。新用户保留默认知识库路径即可，已有 `fanos-raw` 流程的 Vault 可以留空并继续沿用。搬旧语料库时可以用「**复制并切换**」先核对副本再使用。 [接续说明](docs/knowledge-integration.md)
-
-## 为什么要做观澜
+## 为什么要做潮池
 
 我发现自己花在找信息上的力气，常常比花在读信息上的还多：如果想看一个作者最近写了什么，要在微信翻公众号；想找另一位创作者的内容，又得打开某个视频平台去搜索。中途可能还会有各种和摄取高质量信息目标所违背的“不良诱惑”来干扰你，可能本来是为了去好好学习的，结果却刷起视频来了。最后，可能还要把值得反复读的链接发给自己，或者复制进 Obsidian。每换一个地方，都得重新找入口、回想上次看到哪儿，以及思考这次到底要找什么。
 
-**当今时代，注意力是很稀缺且宝贵的资源。** 明明只想找一个视频，首页却已经给我安排了一串短视频、热搜和续播。等我再想起来开这个 App 是做什么的，留给那篇文章或那段长视频的时间和精力已经少了一大截。因此，观澜将帮助你，从这里开始取舍。
+**当今时代，注意力是很稀缺且宝贵的资源。** 明明只想找一个视频，首页却已经给我安排了一串短视频、热搜和续播。等我再想起来开这个 App 是做什么的，留给那篇文章或那段长视频的时间和精力已经少了一大截。潮池（原观澜）就是从这个取舍开始的。
 
-**01 / 把找更新和读内容汇聚到同一个地方**
+**01 / 把「信息流」挡在知识库外面**
 
-我想追的是某几个特定的博主，最费力的事情却是每天挨个确认他们发没发。“来讯”会把各个平台已收录的更新放在一个地方，按照作者和真实发布日期来组织，默认先露出每个来源最新的一项。视频也先以标题、作者和链接出现，这样，用户就可以看完这一页再决定要不要打开平台来进行阅读。电脑开着、后台在运行时，采集可以先运行，等用户打开 Obsidian 之后再把已保存的材料同步过来。
+用 Obsidian 久了就会发现一个痛点：如果把所有 RSS 文章和网页剪藏都直接塞进 Vault，几个月后搜索结果全是没消化过的原文，双链图谱也会迅速贬值。1.0 改名「潮池」正是为了把这件事做透——每日涌来的潮水留在独立的本地信息池里安心消费，只把真正留得下来的 5% 精华沉淀进你的笔记库。
 
-**02 / 让一段有限的阅读时间有个明确的结束点**
+**02 / 装完即用，不再被“搭服务”劝退**
 
-打开工作台之前，我常常就知道自己今天只有二十分钟。此时几百条未读的订阅内容对我帮助有限。“今日阅读”可以按照当日的个人时间与精力的预算选几篇来阅读，想查完整更新仍可回到来讯。在订阅之外，如果用户也希望发现新的作者或内容，所以“远眺”单独留了一个入口。它可以每天只给几条推荐阅读，说明为什么值得点开、手头的证据是什么，没合适的内容就少给。这样，用户就可以带着问题浏览一份有限的信息源清单，读够了就关掉。
+0.24 时代最常收到的反馈是：“我想在 Obsidian 里读 RSS，为什么还要开个终端跑 Node 后台？” 1.0 把订阅同步、网页剪藏、播客解析、AI 伴读与精读卡整理全部做进了插件本体。现在点开社区市场装完就能用，而老用户的外置语料库与可选伴侣服务依然无缝兼容。
 
 **03 / 收藏之后，还能找回来、接着读**
 
-平台收藏夹知道我点过收藏，却很难帮我找回半个月前读到一半、只记得一句话的文章。我把正文、来源信息、原件和阅读位置一起存进了 Obsidian。“藏卷”可以按来源、分类和状态来筛选，“拾遗”则会从旧的未读材料里轮换几项。以后回来看的是原来的笔记，批注和上次停的位置也会一起回来。
+平台收藏夹知道我点过收藏，却很难帮我找回半个月前读到一半、只记得一句话的文章。潮池把正文、来源信息、阅读位置和划词批注统一存在隔离池里，资料库按状态、来源、类型和时间四维筛选，随时接着上次往下读。
 
-**04 / 遇到缺项时，我得知道缺的是哪一步**
+**04 / 区分原文、批注和 AI，保持每一条知识的出处**
 
-更新列表上空空的，可能是作者没发，也可能是订阅过期、网络超时、原页账号对不上，或者后台已经保存、插件还没同步等各种原因。这几种情况对应的处理是完全不同的。所以“信源”会显示实际采集回执和下次重试时间，“来讯”只展示已经收录的材料。视频链接、文章节选和完整正文也各自标注覆盖范围。需要补正文或字幕时，用户能从当前材料直接往下处理。
+一篇文章的订阅摘要、完整正文、你的划线边注和 AI 整理出的精读卡，能支撑的判断完全不同。潮池将它们严格分开：遇到摘要源可以一键原地抓全文且不丢已有批注；生成进 Vault 的精读卡和主题 Wiki 只写干净原生 Markdown 与 YAML 溯源，不留脚本和运行垃圾。
 
-**05 / 先把原文读明白，再决定要不要写进知识库**
+**05 / 开放生态，把控制权还给你**
 
-一本书、一篇文章、一条推荐理由，能支持的判断各不一样。我想保留出处、自己做过的批注和 AI 据以生成的内容。因此，观澜会把原件、正文版本、短导读分开保存。读到确实值得整理的一篇，我可以把指定版本交给 Claudian，先讨论或直接归纳。续思根据回执和实际文件显示进度，方便日后追溯一条知识是从哪里来的。
-
-不过，这些取舍来自我个人的阅读习惯。你也可以只用一个 RSS 和一个阅读目录，也可以改来源、分类、预算、兴趣、模型和接续方式，所有你需要个性化的东西只要和你的 Agent 沟通就行。
-
-**06 / 一键把材料交给 Agent**
-
-过去，你通常得先把自己看中的材料拖进 Vault，再打开 Agent（比如 Claude Code 或 Codex），告诉它文件在哪、要做什么。启用兼容版本的 Claudian 后，在观澜点击「交给 Claudian 处理」，插件就会打开这篇文章的关联会话，把预设提示词连同原文和阅读笔记的引用一起发给 Agent。之后还能回到同一个会话接着聊。
-
-### 这一版的设计思路
-
-刷一份推荐清单时，我只需要知道哪篇文章值得现在点开。坐下来研究一个项目时，我想看到它解决了哪个具体麻烦，自己能不能试一下，哪一步值得学。所以见微单独留了一页，一天讲一个项目，例子旁边也放上作者 README 里对应的原话。
-
-正文、字幕和抓取原件会越存越多，读者稿和主题页则是以后会反复打开的东西。把语料和知识的位置分开选，就可以把大文件放在有空间的盘上，把常读的笔记留在手边。将来读者稿里有一句话想再查，还能从来源档案回到当时那份原文。
+所有写入 Vault 的笔记都是纯文本 Markdown。你可以接 OpenAI、Claude、Gemini、DeepSeek 或本机 Ollama，也可以不接任何模型，或者点一下「复制全文与批注」/「交给 Claudian」，把整理好的材料交给你趁手的任何 AI Agent。
 
 ## 各平台是怎么接进来的
 
@@ -162,92 +150,51 @@ Claudian 是独立的 Obsidian 插件。安装并启用后，先在 Claudian 里
 
 ### 微信公众号
 
-已有单公众号的 RSS，就在「添加来源」里粘贴它；如果用的供应商支持全文 RSS，先在供应商那边打开。只留一篇文章时，走「资料库 → 添加材料 → 添加链接」。
+已有单公众号的 RSS，直接在「**订阅**」粘贴即可纯插件同步；如果使用的供应商支持全文 RSS，建议先在供应商侧开启全文，也可对单源开启潮池的「**自动抓全文**」。只留单篇文章时，直接在「**今日**」顶部剪藏栏粘贴文章链接回车即可。
 
 <details>
 <summary>我对公众号采集的测试和选择</summary>
 
-手动复制一篇文章链接可以导入，但是如果你想要完全地自动化这个任务，还需要一个持续返回发文列表的来源。目前微信公众平台开放的是运营者管理自己账号的能力，目前官方没有能直接订阅任意公众号的公开通用接口。令人更加遗憾的是，截至2026年10月，可以明确的是微信官方已经关闭了批量获取文章链接的接口，大量市面上开源的项目也已经随之失效。
+手动复制一篇文章链接可以导入，但是如果你想要完全地自动化这个任务，还需要一个持续返回发文列表的来源。目前微信公众平台开放的是运营者管理自己账号的能力，官方没有能直接订阅任意公众号的公开通用接口。截至 2026 年 10 月，微信官方已关闭批量获取文章链接的接口，大量开源项目随之失效。
 
-我尝试了自建 **WeRSS**。当时测试的五个账号可以登记，调取列表却碰到 `200013`，自动拿到的正文是零。加退避只减少反复请求，无法保证接口恢复。这是项目当时的实测，单凭它无法判断微信哪天关闭了哪一个接口，也不能外推到其他部署。期间还试过单篇公开链接提取，它适合临时收藏，持续更新仍需要列表。 [WeRSS 实测](docs/werss-runtime.md)
+我尝试了自建 **WeRSS**。当时测试的五个账号可以登记，调取列表却碰到 `200013`，自动拿到的正文是零。加退避只减少反复请求，无法保证接口恢复。期间还试过单篇公开链接提取，它适合临时收藏，持续更新仍需要列表。 [WeRSS 实测](docs/werss-runtime.md)
 
-同时，我也对市面上为数不多的类似“取阅”的项目进行了逆向，得出的结果是一条相似的路径：公众号后台 appmsgpublish、微信客户端凭据 profile_ext/getmsg（25分钟失效）、真实号 hook 监听群发，外加账号池+代理池摊平风控，采集逻辑全在服务端。我通过实测侧车只走 appmsgpublish，结果 searchbiz 正常、appmsgpublish 稳定 200013，30分钟静默后单次请求仍撞，判定为账号权限而非节奏。存活的开源方案已全放弃该接口，改用 Frida hook 本机微信原生会话抓主页（如 mpider），凭证保留在本机；代价是锁死微信 4.1.15.56、有封号风险。所以，如果想要个人进行本地部署的话，代价很大，目前我没有找到任何替代的方案，只能向SaaS服务或者付费API妥协。以下是我目前找到的比较好的方案。
+同时我也对市面上类似“取阅”的方案进行了调研，结论相似：公众号后台 `appmsgpublish`、客户端凭据 `profile_ext/getmsg`（25 分钟失效）或 hook 监听群发，个人本地维护代价很高且有风控风险。目前个人最省心的路线仍是成熟的单号 RSS 服务或付费 API：
 
 | 路线 | 怎么用 |
 | --- | --- |
-| **取阅（Quyue），项目已经接通** | 在取阅订阅目标公众号。套餐支持全文时，开启「RSS 全文输出」，复制**单公众号 RSS**，粘贴到观澜的「添加来源」。分组、汇总可能只有摘要。作者 2026 年 11 月 15 日提供的套餐信息为 **¥29/月，可订阅 20 个公众号**。购买前以取阅结算页为准。私密订阅地址当作凭据保管。 [取阅入口](https://feed.zoro.build/) · [项目接入记录](docs/acceptance-v0.4.0-2026-10-10.md) |
-| **极致了（Dajiala），付费 API 备选** | 在供应商控制台获取 Key，按官方说明先用公众号标识查询历史发文列表（`post_history`），再拿文章 URL 按需查详情（`article_detail`）。要接到观澜，可以自己写一个小服务，将列表转换为 RSS，或者在后台实现独立采集适配器，保存原文链接、日期与原始回执。这个仓库没有内置极致了采集器，项目也未用它付费实采。 [官方工作流](https://www.jzl.com/news/760) · [详情 API](https://apifox.com/apidoc/shared/410674f9-f451-4b4f-957a-5f54f243bc83/api-199752498) |
-| **自己已有 RSS 或一篇链接** | 已有稳定 RSS/Atom 就用「添加来源」。只想留下一篇，用「藏卷 → 添加链接」。 |
+| **取阅（Quyue）** | 在取阅订阅目标公众号，套餐支持全文时开启「RSS 全文输出」，复制**单公众号 RSS** 粘贴到潮池「订阅」页。私密订阅地址请当作凭据妥善保管。 [取阅入口](https://feed.zoro.build/) · [接入记录](docs/acceptance-v0.4.0-2026-10-10.md) |
+| **极致了（Dajiala）等 API 备选** | 通过供应商 API 查询历史发文列表并转为 RSS，再接入潮池「订阅」。仓库未内置该采集器，也未做付费实采。 |
+| **已有 RSS 或单篇链接** | 有稳定 RSS/Atom 直接进「订阅」；只留一篇直接在「今日」剪藏链接即可。 |
 
-RSS 提供候选文章。微信原页账号、日期或正文核验不过的时候，信源会留错误。公开视频、付费文章公开预览等也只保留实际取得的范围。会员续费后信源仍显示失败时，用订阅管理里的「立即检查更新」发起显式检查。续费前的失败回执会保留，看本轮结果判断是否恢复。 [采集与补收](docs/collection-setup.md)
-
-另外，如果大家有找到开源的可以本地化的方案，也非常欢迎和我交流！
+另外，如果大家有找到可持续的本地化开源方案，也非常欢迎交流！
 
 </details>
 
-### YouTube
+### YouTube、播客与普通网站
 
-先在「添加来源」里关注频道。需要走官方 Data API 时，到「信源 → 管理订阅与分类 → YouTube 稳定连接」验证并保存 Key。视频条目可以直接打开原视频，文字稿是详情里的另一步。
+- **RSS / Atom / 播客**：在「**订阅**」直接粘贴地址即可同步。超过 1 MB 的大型播客 XML 会自动在隔离 Web Worker 中解析，不阻塞 Obsidian 界面；支持 OPML 一键导入导出。
+- **YouTube**：直接粘贴频道主页或 Feed 链接即可订阅。阅读器内默认展示封面图（来自 `i.ytimg.com`），点击播放后才加载 `youtube-nocookie.com` 播放器，并支持**三级字幕联动**：优先尝试直取公开字幕（InnerTube）→ 若本机安装了 `yt-dlp` 可按需调用 → 随时拖入或导入自有 `.srt` / `.vtt` 字幕文件。如需使用官方 YouTube Data API 稳定通道，可配合可选伴侣服务使用（[配置步骤](docs/youtube-official-api.md)）。
+- **B 站与 X（可选）**：如需要 B 站 RSSHub 或免费 X 关键词探索，可启用可选伴侣采集服务。 [采集说明](docs/collection-setup.md) · [X 设置与登录](docs/free-x-setup.md)
 
-<details>
-<summary>为什么选官方 API，以及有哪些备用路线</summary>
-
-我想知道一个频道出了什么新视频，并保留真实发布日期。最初只用频道订阅或公开页面，遇到过 Feed 错误和页面限制。因此我现在优先选择的是官方的API—— **YouTube Data API v3**，仍留了两个备选入口。后台先用 `channels.list` 找到频道的 uploads 播放列表，再用 `playlistItems.list` 取更新，核对频道和视频 ID，并按实际视频发布时间保存。
-
-1. 先添加 YouTube 频道。
-2. 在 Google Cloud 启用 YouTube Data API v3，创建 API Key，并将 API 限制设为该服务。
-3. 在「信源 → 管理订阅与分类 → YouTube 稳定连接」点击「验证并保存 YouTube 密钥」。验证成功后运行「立即检查更新」，看来源回执里的「YouTube 官方接口」。
-
-| 获取方式 | 适合什么情况 |
-| --- | --- |
-| **官方 Data API** | 主路线，需要自己的 Key。普通读取受 Google 项目配额约束。后台连接超时先看网络，明确报密钥、权限或配额问题时再查 Google Cloud。 [Google 官方指南](https://developers.google.com/youtube/data/getting-started) · [观澜配置步骤](docs/youtube-official-api.md) |
-| **频道 Atom** | 适合只跟踪近期更新。在没填 Key 或 API 失败时可用，格式是 `https://www.youtube.com/feeds/videos.xml?channel_id=CHANNEL_ID`。卡兹克的 AIHOT 在项目研究的固定版本中把此类频道 Feed 放进通用 RSS 流程，还处理了偶发 404。 [AIHOT 固定版本源码](https://github.com/KKKKhazix/AIHOT/blob/59c8c814aa0dfc49edcca9dbee003f2949172172/packages/backend/src/sources/rss.ts) |
-| **频道公开页** | Atom 失败后检查同一频道的 Videos、Shorts、Streams 页面。页面登录限制或无法拿到可核验日期时会报告失败，覆盖随 YouTube 页面变化。 |
-| **WebSub 推送** | 适合自己有常驻且可接收回调的服务时开发。Google 的推送可将频道更新送到回调地址，此仓库目前使用轮询。 [Google 推送说明](https://developers.google.com/youtube/data/guides/push_notifications) |
-
-以上几种路线发现的是**视频条目**，保存标题、频道、发布日期、链接。需要读或引用视频的话，在详情点「取得视频文字稿」尝试公开字幕，或导入已有 SRT/VTT。遇到字幕不可用或原页验证时，界面会留下缺口。公开视频并不一定能获得字幕。 [导入与文字稿契约](docs/integration-guide.md)
-
-</details>
-
-### B站、X 和普通网站
-
-- **B站**可以接 UP 主主页或自己配置的 RSSHub Feed。后台也有公开投稿读取与浏览器回退，适用路线取决于来源配置和本机准备。遇到风控、限流或网络失败时看本轮回执。 [B站和其他来源](docs/source-options.md)
-- **X**在「远眺」参与按关键词发现。免费路线用自己的 X 账号、专用登录窗口和本机 `twscrape`，每天最多三个 Top 首页检查，每页最多 20 条。失败或结果未知时当日暂停。SocialData 是手动选择的付费备选。收录帖文保存本条正文及接口原件，视频字幕和外链全文要单独取得。 [X 设置与登录](docs/free-x-setup.md)
-- **普通网站**可以通过 RSS/Atom 持续订阅，或输入任意支持提取的公开文章链接做单篇导入。远眺另外支持 DeepSeek 原生联网、免 Key 的 Hacker News/GitHub 公开检索和 Tavily。免 Key 检索的覆盖偏技术，AI 筛选仍需要匹配的模型配置。 [探索流程](docs/active-exploration.md)
-
-采集能否工作取决于**后台进程**能否连到对应平台。在项目实测的 Windows 网络上，YouTube 和 X 需要走可用代理。使用手动服务时可在启动前配置 `HTTPS_PROXY`，浏览器能打开某个站点仍应以后台回执复验。连接保存阅读库的磁盘后，已存材料可离线阅读。
-
-<details>
-<summary>手动安装和升级材料服务</summary>
-
-从 [GitHub Release](https://github.com/wangkefan0309-ui/guanlan/releases/latest) 下载 `manifest.json`、`main.js`、`styles.css`，放入 Vault 内 `.obsidian/plugins/source-workbench/`，再在第三方插件里启用。自行构建时运行 `npm ci` 和 `npm run build`，文件在 `dist/plugin/`。
-
-Obsidian 社区更新会更新插件。材料服务从源码单独更新。 [安装与更新说明](docs/plugin-updates.md) · [Windows 常驻采集](docs/local-automation.md)
-
-</details>
+所有直连请求都会校验公网地址、限制响应体积与超时，且阅读器默认不自动加载远程图片以防追踪请求。 [数据去向、网络访问与费用](docs/data-and-network.md#中文)
 
 ## 交给你的 Agent 改造
 
-如果只想安装该插件，把 Release 的三个安装文件、README 和你的需求交给自己的 Agent。要修改功能，再给它**仓库源码**，里面有模块、类型、测试、流程图和构建入口。
-
-先说明一下你的阅读场景。比如「我只追十个法律博客和两个视频频道。每天 20 分钟，按法院、公司合规和技术分组。我用本地笔记做整理，暂时不用 X 和 Wiki 写入」。许多改动在设置里就能完成。
-
-可以把这段交给你的 Agent：
-
-> 先读 README 和里面链接的说明，帮我在一个测试 Vault 里跑通观澜，接一个测试 Feed，确认能检查、同步、读回正文和原件。把我的来源、阅读目录、每日时间、探索兴趣先落到设置里。需要改代码时，再说明改哪一处以及如何验证。新来源先用测试数据验证重复导入、超时、身份错误和续跑。凭据由我在本机填写。完成后交付设置清单、改动说明、测试结果和可安装的插件包。
+潮池代码结构清晰：`src/core` 为纯核心引擎与存储，`src/plugin` 为 Obsidian 宿主适配，`src/ui` 为工作台与沉浸阅读器视图，`src/server` 为可选伴侣服务。如果你想按自己的习惯定制，把仓库交给你的 AI Agent 即可：
 
 | 想改什么 | 从哪里开始 |
 | --- | --- |
-| 默认兴趣、分类、阅读预算、初始示例来源 | [设置默认值](src/core/settings.ts) · [分类](src/core/categories.ts) · [发现板块](src/core/discovery-topics.ts) · [来源登记](src/core/source-registry.ts) |
-| 接入新的 Feed 或来源 API | [订阅后台](src/server/subscriptions.ts) · [HTTP 契约](docs/integration-guide.md) |
-| 改页面、按钮、安装与设置适配 | [工作台界面](src/ui/workbench-view.ts) · [Obsidian 接入](src/plugin/main.ts) |
-| 改去重、文件保存、阅读历史 | [阅读库核心](src/core/library.ts) · [架构](docs/architecture.md) |
-| 接到自己的 Agent、Wiki 或知识目录 | [Claudian 桥接](src/plugin/claudian.ts) · [知识接续契约](docs/knowledge-integration.md) |
+| 独立信息池存储与分片懒加载 | [Pool 存储](src/core/pool-storage.ts) · [阅读库核心](src/core/library.ts) · [架构说明](docs/architecture.md) |
+| XML/HTML 直连解析、网页剪藏与自动抓全文 | [XML 解析](src/core/direct-xml.ts) · [HTML 解析](src/core/direct-html.ts) · [网页剪藏](src/core/direct-clipper.ts) · [全文升级](src/core/full-text.ts) |
+| 沉浸阅读器、划词批注、YouTube 字幕与多协议伴读 | [沉浸阅读器](src/ui/immersive-reader.ts) · [划词批注](src/core/annotations.ts) · [YouTube 字幕](src/core/youtube-subtitles.ts) · [AI 伴读](src/core/reader-chat.ts) · [模型预设](src/core/model-presets.ts) |
+| 精读卡、主题 Wiki 融合与 Vault 写入保护 | [精读卡](src/core/reading-card.ts) · [Wiki 融合](src/core/wiki-fusion.ts) · [Vault 笔记隔离](src/core/vault-notes.ts) |
+| 跨界发现、GitHub 源码拆解与工作台界面 | [跨界发现 2.0](src/core/discovery-v2.ts) · [GitHub 拆解](src/core/github-teardown.ts) · [工作台界面](src/ui/workbench-v2.ts) · [插件入口](src/plugin/main.ts) |
 
-构建与回归使用 `npm run verify`。Windows 上用 `npm run package` 生成 `release/source-workbench-<version>.zip`。修改流程图可从 [生成入口](docs/workflow/generate.py) 入手。执行 `py -3 -X utf8 docs/workflow/generate.py --public` 重新生成 [公开工作流图](docs/workflow/public/zh-CN/readme-overview.svg)。
+规范门禁运行 `npm run lint`（`eslint-plugin-obsidianmd --max-warnings 0`），全量构建与测试运行 `npm run verify`。修改流程图后运行 `py -3 -X utf8 docs/workflow/generate.py --public` 重新生成 [公开工作流图](docs/workflow/public/zh-CN/readme-overview.svg)。
 
 ## 凭据与项目来源
 
-私密 RSS 地址、服务令牌和 API Key 在本地设置。配置的服务会收到运行相应功能需要的数据。 [服务、数据去向与可能的费用](docs/data-and-network.md#中文)
+API Key、私密 RSS 地址与可选伴侣令牌均仅保存在本地（可选 GitHub PAT 仅存当前会话内存，不写入 `data.json`）。 [服务、数据去向与可能的费用](docs/data-and-network.md#中文)
 
-观澜采用 [MIT 许可证](LICENSE)。部分采集和发现思路来自数字生命卡兹克的 [AIHOT](https://github.com/KKKKhazix/AIHOT)，B站的可选路线使用 RSSHub。 [AIHOT 复用说明](docs/aihot-reuse.md) · [第三方许可](THIRD_PARTY_NOTICES/)
+潮池采用 [MIT 许可证](LICENSE)。早期采集与发现思路受数字生命卡兹克的 [AIHOT](https://github.com/KKKKhazix/AIHOT) 启发，可选 B 站路线使用 RSSHub。 [AIHOT 复用说明](docs/aihot-reuse.md) · [第三方许可](THIRD_PARTY_NOTICES/)

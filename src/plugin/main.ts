@@ -1,17 +1,32 @@
 import { configureLanguage, discoveryWarningText, readerLanguage, uiText } from '../ui/i18n';
 import path from 'node:path';
 import { parseXProfile, profileQuery } from '../core/x-profile';
-import { asList, asText, field } from '../core/structured';
-import { ItemView, Modal, Notice, Plugin, PluginSettingTab, Setting, SuggestModal, TFile, TFolder, requestUrl, normalizePath, addIcon, getLanguage } from 'obsidian';
+import { asText, field } from '../core/structured';
+import { DropdownComponent, ItemView, Menu, Modal, Notice, Plugin, PluginSettingTab, Setting, SuggestModal, TextComponent, TFile, TFolder, requestUrl, normalizePath, addIcon, setIcon, getLanguage } from 'obsidian';
 import type { App, WorkspaceLeaf } from 'obsidian';
 import { DiskArchive, contains, suggestedArchive } from './disk-archive';
+import { PluginPoolStore } from './pool-store';
+import { VaultNoteFileStore, openVaultMarkdownNote, preflightVaultNoteDirectory } from './vault-note-store';
+import { obsidianChatPostTransport, obsidianHttpTransport } from './obsidian-http';
+import { createWorkbenchV2Host } from './v2-host';
+import { DiscoveryV2Store } from '../core/discovery-v2';
+import { GithubTeardownStore } from '../core/github-teardown';
+import { ChatCompletionError, isLlmEndpointConfigured, isLocalLoopbackBaseUrl, sendChatCompletion, testModelConnection, type LlmConfig } from '../core/reader-chat';
+import { MODEL_PRESETS, MODEL_PROTOCOLS, applyModelPreset, modelPresetFor, sameModelDestination, updateModelEndpoint } from '../core/model-presets';
+import type { ModelConnectionDraft, ModelPresetId } from '../core/model-presets';
+import type { LlmProtocol, WorkbenchCommand, WorkbenchNativeActions } from '../core/phase35-contract';
+import { clipHtmlToMaterial, clipUrl } from '../core/direct-clipper';
+import { formatDirectErrorMessage } from '../core/direct-fetch';
+import { syncAllDirectSources, type DirectSource } from '../core/direct-sources';
+import { WorkbenchV2 } from '../ui/workbench-v2';
+import type { OnboardingModelConfig } from '../ui/onboarding';
 import { WikiFolder, wikiTarget } from './wiki-folder';
 import { copyVaultCorpus } from './corpus-copy';
 import { ReadingLibrary } from '../core/library';
 import { canonicalIdentity, checkReadingPath, feedSchema, materialSchema, readingRoot, topicLabels, topics, webUrl } from '../core/model';
 import type { FileStore, ReadingItem, Topic } from '../core/model';
 import type { ChatMessage } from '../core/daily-model';
-import { apiBase, dailyOptions, parseSettings, restoreSettings, settingsDefaults, settingsError, withTimeout, type Settings } from '../core/settings';
+import { apiBase, dailyOptions, parseSettings, restoreSettings, settingsDefaults, settingsError, settingsForStorage, withTimeout, type Settings } from '../core/settings';
 import { beijingDate, buildReviewBatch, DailyReviewSession, itemKey, makeDailyPlan, reviewContext, type ReviewResponse } from '../core/daily';
 import { AutoSync } from '../core/auto-sync';
 import { Workbench, currentCategory, type WorkbenchHost, type SettingsSection } from '../ui/workbench';
@@ -25,24 +40,30 @@ import { makeSourceConfig, resolvedSourceSchema, useConfiguredBilibiliFeed, type
 import { ExplorationLibrary, explorationRunSummary, searchResultSchema, type DiscoveryExclusions, type ExplorationRecommendation, type ExplorationSearchResult } from '../core/exploration';
 import { ProjectReportLibrary, projectLeads } from '../core/project-report';
 import { deepseekSearchRequest, parseDeepseekSearch } from '../core/deepseek-search';
-import { discoveryGoals, discoveryTopics, maxDiscoveryTarget, minDiscoveryTarget } from '../core/discovery-topics';
+import { discoveryGoals } from '../core/discovery-topics';
 import { mergeDailySearch } from '../core/exploration-merge';
 import { socialDataStatusSchema } from '../core/socialdata-contract';
 import { freeXStatusSchema } from '../core/free-x-contract';
 import { KnowledgePipeline, knowledgePending, wikiPath, promotionPath, type KnowledgeMode, type KnowledgeReceipt } from '../core/knowledge';
 import { portableWikiPaths } from '../core/portable-wiki';
-import { maxHistoryItems } from '../core/reading-preferences';
 import { sourcePriority } from '../core/updates';
 import { parseSubtitles, transcriptMaterial, videoIdentity } from '../core/transcript';
 import { ClaudianBridge } from './claudian';
 import {storageRoot,preflightStorage} from '../core/storage';
 import { updatesForDay } from '../core/subscription-days';
 import { WORKBENCH_ICON_ID, WORKBENCH_ICON_SVG } from './workbench-icon';
-import { WORKBENCH_NAME } from '../ui/workbench-brand';
 
 const VIEW = 'source-workbench';
+const brand = '潮池';
+const workbenchCommands = [
+  { id: 'import-url', label: '快速剪藏链接', command: 'clip' },
+  { id: 'sync', label: '刷新全部订阅', command: 'sync' },
+  { id: 'explore', label: '打开跨界发现', command: 'discover' },
+  { id: 'fullscreen', label: '切换全屏阅读', command: 'fullscreen' },
+] as const;
 const publicReadingUpgrade = '当前材料服务没有公开站点接口，请检查连接地址或升级到 0.24.0 及以上。';
 const publicReadingUnavailable = '公开网站更新暂时无法读取。';
+
 class MaterialServiceError extends Error {
   constructor(readonly status: number, message: string) { super(message); }
 }
@@ -71,14 +92,57 @@ class VaultStore implements FileStore {
     await this.afterWrite();
   }
   async writeBinary(path: string, contents: Uint8Array) { this.check(path); await this.folders(path); if (this.app.vault.getAbstractFileByPath(path)) throw new Error(uiText("原件已被修改，已保留：{0}", path)); await this.app.vault.createBinary(path,Uint8Array.from(contents).buffer);await this.afterWrite(); }
-  async remove(path:string){this.check(path);if(!path.startsWith(`${this.root}/_工作台/待提交/`)) throw new Error(uiText("只允许清理工作台导入恢复记录"));const file=this.app.vault.getAbstractFileByPath(path);if(file instanceof TFile) await this.app.vault.delete(file);}
+  async remove(path:string){this.check(path);if(!path.startsWith(`${this.root}/_工作台/待提交/`)) throw new Error(uiText("只允许清理工作台导入恢复记录"));const file=this.app.vault.getAbstractFileByPath(path);if(file instanceof TFile) await this.app.fileManager.trashFile(file);}
 }
 export default class SourceWorkbench extends Plugin implements WorkbenchHost {
   settings: Settings = { ...settingsDefaults };
   library!: ReadingLibrary;
-  sources: WorkbenchHost['sources'] = registeredSources.map(source => ({ ...source, publicationDates:source.platform==='wechat'?{}:undefined, subscriptionStatus: undefined as string | undefined }));
+  sources: WorkbenchHost['sources'] = [];
   categories = defaultCategories();
   subscriptionSummary = '';
+  private companionSyncError = '';
+  private directSyncError = '';
+  private sourceSyncSeq = new Map<string, number>();
+  private sourceSuccessSeq = new Map<string, number>();
+  private sourceErrorSeq = new Map<string, number>();
+
+  beginSourceSync(sourceIds: readonly string[]): Map<string, number> {
+    const tokens = new Map<string, number>();
+    for (const id of sourceIds) {
+      const next = (this.sourceSyncSeq.get(id) ?? 0) + 1;
+      this.sourceSyncSeq.set(id, next);
+      tokens.set(id, next);
+    }
+    return tokens;
+  }
+
+  canApplySourceOutcome(sourceId: string, token: number, isError: boolean): boolean {
+    const latestSuccess = this.sourceSuccessSeq.get(sourceId) ?? 0;
+    if (token < latestSuccess) return false;
+    if (isError) {
+      const latestError = this.sourceErrorSeq.get(sourceId) ?? 0;
+      if (token < latestError) return false;
+    }
+    return true;
+  }
+
+  recordCommittedSourceOutcomes(commits: readonly { id: string; token: number; isError: boolean }[]) {
+    for (const commit of commits) {
+      if (commit.isError) {
+        const prev = this.sourceErrorSeq.get(commit.id) ?? 0;
+        if (commit.token > prev) this.sourceErrorSeq.set(commit.id, commit.token);
+      } else {
+        const prev = this.sourceSuccessSeq.get(commit.id) ?? 0;
+        if (commit.token > prev) this.sourceSuccessSeq.set(commit.id, commit.token);
+      }
+    }
+  }
+
+  isSourceErrorCurrent(sourceId: string, token: number): boolean {
+    const latestSuccess = this.sourceSuccessSeq.get(sourceId) ?? 0;
+    const latestError = this.sourceErrorSeq.get(sourceId) ?? 0;
+    return token >= latestSuccess && token >= latestError;
+  }
   collectionScope?:SubscriptionsView['collectionScope'];
   catchupDays?: number;
   collectionStartedAt?:string;
@@ -88,18 +152,23 @@ export default class SourceWorkbench extends Plugin implements WorkbenchHost {
   private bindings = new WeakMap<ReadingLibrary,LibraryBinding>();
   private knowledgeLibraries = new WeakMap<ReadingLibrary,KnowledgePipeline>();
   private claudianBridge?: ClaudianBridge;
-  private knowledgeTimer?:number;
   private drainingKnowledge=false;
   private blockedKnowledge=new Set<string>();
   configurationIssue='';
+  private testingModel = false;
   private pausedStorageRoots=new Map<string,string>();
+  private pausedNoteRoots=new Map<string,string>();
   private archives = new Map<string,DiskArchive>();
   private physicalVault() {
     const adapter = this.app.vault.adapter as { getBasePath?: () => string };
     if (!adapter.getBasePath) throw new Error('A local desktop vault is required for an external archive.');
     return adapter.getBasePath();
   }
-  get libraryDisplayPath(){return this.settings.archiveDirectory?this.settings.archiveDirectory.split(/[\\/]/).filter(Boolean).at(-1)+' / '+this.settings.directory:this.settings.directory;}
+  get libraryDisplayPath(){
+    if (this.settings.archiveDirectory) return this.settings.archiveDirectory.split(/[\\/]/).filter(Boolean).at(-1)+' / '+this.settings.directory;
+    if (this.settings.usePluginPool) return `${this.app.vault.configDir}/plugins/${VIEW}/pool`;
+    return this.settings.directory;
+  }
   archiveSuggestion() { return suggestedArchive(this.physicalVault()); }
   private archiveFor(settings:Settings): DiskArchive {
     const identity = new DiskArchive(this.physicalVault(),settings.archiveDirectory,settings.directory);
@@ -109,15 +178,59 @@ export default class SourceWorkbench extends Plugin implements WorkbenchHost {
     return new DiskArchive(this.physicalVault(),settings.archiveDirectory,settings.directory,()=>this.assertWritable(alias??identity.root,true),alias);
   }
   get readingDirectories(){return [...this.libraries.keys()].filter(root=>!this.archives.has(root));}
-  private async recordStorage(root:string){if(this.settings.initializedDirectories.includes(root))return;const result=this.saving.then(async()=>{const snapshot={...this.settings,initializedDirectories:[...new Set([...this.settings.initializedDirectories,root])]};await this.saveData(snapshot);this.settings=snapshot;});this.saving=result.catch(()=>{});await result;}
+  private async recordStorage(root:string){if(this.settings.initializedDirectories.includes(root))return;const result=this.saving.then(async()=>{const snapshot={...this.settings,initializedDirectories:[...new Set([...this.settings.initializedDirectories,root])]};await this.saveData(settingsForStorage(snapshot));this.settings=snapshot;});this.saving=result.catch(()=>{});await result;}
   private binding(library=this.library) { return this.bindings.get(library)!; }
+  bindingFor(library: ReadingLibrary): FileStore { return this.binding(library).files; }
   private migrating?: ReadingLibrary;
   private assertWritable(root=this.library?.root, external=!!this.bindings.get(this.library)?.archive){
     if(!external&&this.migrating?.root===root)throw new Error(uiText('正在复制阅读库，完成后可继续写入。'));
     if(!external&&root&&this.pausedStorageRoots.has(root))throw new Error(this.pausedStorageRoots.get(root));
     if(this.configurationIssue)throw new Error(this.configurationIssue);
   }
-  private pauseStorage(path:string){for(const root of this.readingDirectories)if(path===root||root.startsWith(path+'/')){const issue=uiText("阅读目录已移动或删除，写入已暂停；请恢复原目录，或选择新的独立目录后保存");this.pausedStorageRoots.set(root,issue);if(root===this.library.root&&!this.binding().archive){this.configurationIssue=issue;this.settings={...this.settings,autoSync:false,autoExplore:false,autoDailyAi:false};this.configureAutoSync();new Notice(issue);}}}
+  private async recordNoteDirectory(root:string){
+    if(this.settings.initializedNoteDirectories.includes(root))return;
+    const result=this.saving.then(async()=>{
+      if(this.settings.initializedNoteDirectories.includes(root))return;
+      const snapshot={...this.settings,initializedNoteDirectories:[...new Set([...this.settings.initializedNoteDirectories,root])]};
+      await this.saveData(settingsForStorage(snapshot));
+      this.settings=snapshot;
+    });
+    this.saving=result.catch(()=>{});
+    await result;
+  }
+  private isUsedNoteRoot(root:string){
+    return this.pausedNoteRoots.has(root) || this.settings.initializedNoteDirectories.includes(root);
+  }
+  private activeVaultCorpusRoots(settings = this.settings): string[] {
+    return [
+      ...(!settings.usePluginPool && !settings.archiveDirectory && settings.directory ? [settings.directory] : []),
+      ...settings.initializedDirectories,
+    ];
+  }
+  private assertNoteWritable(root:string){
+    if(this.configurationIssue)throw new Error(this.configurationIssue);
+    for(const [pausedRoot, issue] of this.pausedNoteRoots.entries()){
+      if(root===pausedRoot||root.startsWith(pausedRoot+'/')||pausedRoot.startsWith(root+'/'))throw new Error(issue);
+    }
+    const cleanRoot = root.trim().replace(/\\/g, '/').replace(/^\/+|\/+$/g, '').toLowerCase();
+    for (const corpusRaw of this.activeVaultCorpusRoots()) {
+      const corpus = corpusRaw.trim().replace(/\\/g, '/').replace(/^\/+|\/+$/g, '').toLowerCase();
+      if (corpus && (cleanRoot === corpus || cleanRoot.startsWith(corpus + '/') || corpus.startsWith(cleanRoot + '/'))) {
+        throw new Error(uiText('知识笔记目录不能与阅读语料库目录重叠（{0}），请选择独立目录', corpusRaw));
+      }
+    }
+  }
+  private pauseStorage(path:string){
+    for(const root of this.readingDirectories)if(path===root||root.startsWith(path+'/')){const issue=uiText("阅读目录已移动或删除，写入已暂停；请恢复原目录，或选择新的独立目录后保存");this.pausedStorageRoots.set(root,issue);if(root===this.library.root&&!this.binding().archive){this.configurationIssue=issue;this.settings={...this.settings,autoSync:false,autoExplore:false,autoDailyAi:false};this.configureAutoSync();new Notice(issue);}}
+    const noteRoots=new Set([this.settings.readingsDirectory,this.settings.wikiDirectory,...this.settings.initializedNoteDirectories].filter(Boolean));
+    for(const root of noteRoots){
+      if(path===root||root.startsWith(path+'/')){
+        const issue=uiText("知识笔记目录已移动或删除，写入已暂停；请恢复原目录，或选择新的独立目录后保存");
+        this.pausedNoteRoots.set(root,issue);
+        new Notice(issue);
+      }
+    }
+  }
   private knowledgeFor(library:ReadingLibrary) { let pipeline=this.knowledgeLibraries.get(library);if(!pipeline){const {archive,files}=this.binding(library);const root=library.root;
       pipeline=new KnowledgePipeline(files,root,undefined,{
         archivePath:archive ? path=>archive.location(path) : undefined,
@@ -151,6 +264,10 @@ export default class SourceWorkbench extends Plugin implements WorkbenchHost {
   }
   get claudianReason() { return this.claudian.available(); }
   get claudianStatus() { return this.claudian.status; }
+  get hasClaudian() {
+    const app: App & { plugins?: { plugins?: { realclaudian?: unknown } } } = this.app;
+    return Boolean(app.plugins?.plugins?.realclaudian);
+  }
   async verifyClaudian(){const message=await this.claudian.verify();this.refresh();return message;}
   async handoffKnowledge(item:ReadingItem,library:ReadingLibrary,mode?:KnowledgeMode,queuedOnly=false,wikiSettings=structuredClone(this.settings)) {
     this.blockedKnowledge.delete(`${this.binding(library).key}:${itemKey(item)}`);
@@ -210,7 +327,7 @@ export default class SourceWorkbench extends Plugin implements WorkbenchHost {
   }
   private previewWiki(file:string,text:string) {
     const modal=new Modal(this.app), isAgent=file.endsWith('-agent.json');
-    modal.titleEl.setText(isAgent?uiText('Agent 来源档案'):uiText('读者稿'));
+    modal.setTitle(isAgent?uiText('Agent 来源档案'):uiText('读者稿'));
     modal.contentEl.createEl('pre',{cls:'sw-archive-preview',text:isAgent?JSON.stringify(JSON.parse(text),null,2):text});
     modal.open();
   }
@@ -225,7 +342,7 @@ export default class SourceWorkbench extends Plugin implements WorkbenchHost {
     const saved=await library.import(response.material);return this.handoffKnowledge(saved,library,mode,false,settings);
   }
   async attachPdfText(item:ReadingItem,library:ReadingLibrary) {
-    const file=await pickFile('.md');if(!file)return uiText("已取消");if(!/\.md$/i.test(file.name))throw new Error(uiText("请选择 MinerU 等工具生成的 Markdown 转换稿"));
+    const file=await pickFile('.md');if(!file)return uiText("已取消");if(!/\.md$/i.test(file.name))throw new Error(uiText("请选择 Markdown 转换稿文件（.md）"));
     if(file.size>5_000_000)throw new Error(uiText("转换稿过大，请分段处理"));const saved=await library.attachPdfMarkdown(item.id,item.version,await file.text());this.refresh();
     return uiText("PDF 原件已保留，转换稿作为独立新版本保存；请在全部材料选择「{0}」交给 Claudian", saved.title);
   }
@@ -237,8 +354,37 @@ export default class SourceWorkbench extends Plugin implements WorkbenchHost {
   syncSummary = '';
   private reviewSessions = new WeakMap<ReadingLibrary, DailyReviewSession>();
   private explorations = new Map<string, ExplorationLibrary>();
+  private discoveryV2Stores = new Map<string, DiscoveryV2Store>();
+  private githubV2Stores = new Map<string, GithubTeardownStore>();
+  discoveryV2For(reading = this.library): DiscoveryV2Store {
+    const binding = this.binding(reading);
+    let store = this.discoveryV2Stores.get(binding.key);
+    if (!store) {
+      store = new DiscoveryV2Store(binding.files, reading.root);
+      this.discoveryV2Stores.set(binding.key, store);
+    }
+    return store;
+  }
+  githubV2For(reading = this.library): GithubTeardownStore {
+    const binding = this.binding(reading);
+    let store = this.githubV2Stores.get(binding.key);
+    if (!store) {
+      store = new GithubTeardownStore(binding.files, reading.root);
+      this.githubV2Stores.set(binding.key, store);
+    }
+    return store;
+  }
+  vaultNoteStoreFor(dir: string): FileStore {
+    return new VaultNoteFileStore(this.app, dir, {
+      assertWritable: () => this.assertNoteWritable(dir),
+      requireExistingRoot: () => this.isUsedNoteRoot(dir),
+      onRootReady: () => this.recordNoteDirectory(dir),
+    });
+  }
+  async openVaultNote(notePath: string): Promise<void> {
+    await openVaultMarkdownNote(this.app, [this.settings.readingsDirectory, this.settings.wikiDirectory], notePath);
+  }
   private notifiedExplorationDays = new Set<string>();
-  private explorationTimer?: number;
   private explorationStatus?: { key: string; date: string; message: string };
   get explorationSummary() {
     const status = this.explorationStatus;
@@ -303,14 +449,15 @@ export default class SourceWorkbench extends Plugin implements WorkbenchHost {
     const sourcesAtStart = this.sources;
     if (automatic && !settings.autoExplore) return '';
     const original = (await exploration.restoreSaved()).find(run => run.date === date);
-    const hasModel = !!(settings.guideUrl && settings.guideModel && settings.guideKey);
+    const hasModel = isLlmEndpointConfigured({ endpointUrl: settings.guideUrl, model: settings.guideModel, apiKey: settings.guideKey });
     const nativeSearch = hasModel && settings.searchProvider === 'deepseek-web' && apiBase(settings.guideUrl) === 'https://api.deepseek.com';
-    if (!exploration.pendingSave && !original && !settings.serviceToken && !nativeSearch) {
-      const message = uiText("请先连接材料服务，远眺需要从公开网站取材。");
+    const hasCompanion = Boolean(settings.companionEnabled && settings.serviceToken);
+    if (!exploration.pendingSave && !original && !hasCompanion && !nativeSearch) {
+      const message = uiText('请先连接采集服务或配置 DeepSeek 联网搜索。');
       if (automatic) { this.showExplorationStatus(reading, settings, date, message); return message; } throw new Error(message);
     }
     const priorDay = original ? (await exploration.archive(language)).days.find(day => day.date === original.date) : undefined;
-    const needsPublic = !!(settings.serviceToken && (!priorDay?.target || (priorDay.savedCount??0)<priorDay.target));
+    const needsPublic = !!(hasCompanion && (!priorDay?.target || (priorDay.savedCount??0)<priorDay.target));
     if (automatic && original?.status === 'completed' && !needsPublic && !exploration.pendingSave) return '';
     if (!original) this.showExplorationStatus(reading, settings, date, uiText("正在检索和筛选新内容…"));
     // Reserve today's stable history references before a new exploration can select them.
@@ -355,15 +502,35 @@ export default class SourceWorkbench extends Plugin implements WorkbenchHost {
     const visible = this.showExplorationStatus(reading, settings, run.date, message);
     const notificationKey = `${this.binding(reading).key}:${run.date}`;
     if (automatic && visible && day?.target && day.savedCount === day.target && !this.notifiedExplorationDays.has(notificationKey)) {
-      this.notifiedExplorationDays.add(notificationKey); new Notice(uiText("今日已准备 {0} 条推荐，可在{1}的“远眺”查看", day.savedCount, uiText(WORKBENCH_NAME)));
+      this.notifiedExplorationDays.add(notificationKey); new Notice(uiText('今日有 {0} 条新推荐，可在发现页查看。', day.savedCount));
     }
     return message;
   }
   async searchDeepseek(settings: Settings) {
     if(apiBase(settings.guideUrl)!=='https://api.deepseek.com')throw new Error(uiText("原生联网仅向官方DeepSeek地址发送已有Key"));
     const queries=settings.searchQueries.split('\n');
-    const response=await withTimeout(requestUrl({url:'https://api.deepseek.com/anthropic/v1/messages',method:'POST',headers:{'x-api-key':settings.guideKey,'anthropic-version':'2023-06-01','Content-Type':'application/json'},body:JSON.stringify(deepseekSearchRequest(queries,discoveryGoals(settings.discoveryTopics,settings.explorationGoals),settings.guideModel,new Date(),settings.discoveryTopics)),throw:false}),90_000,uiText("联网检索响应超时，结果未知且可能计费；本批不自动重发"));
-    if(response.status!==200)throw new Error(uiText("DeepSeek联网检索返回HTTP {0}；本批不自动重发", response.status));
+    const timeoutMsg=uiText("联网检索响应超时，结果未知且可能计费；本批不自动重发");
+    let response;
+    try {
+      response = await withTimeout(obsidianChatPostTransport({
+        url: 'https://api.deepseek.com/anthropic/v1/messages',
+        headers: { 'x-api-key': settings.guideKey, 'anthropic-version': '2023-06-01', 'Content-Type': 'application/json' },
+        body: JSON.stringify(deepseekSearchRequest(queries, discoveryGoals(settings.discoveryTopics, settings.explorationGoals), settings.guideModel, new Date(), settings.discoveryTopics)),
+        timeoutMs: 90_000,
+      }), 90_000, timeoutMsg);
+    } catch (error) {
+      if (error instanceof Error && (error.message === timeoutMsg || error.name === 'AbortError' || error.name === 'TimeoutError')) {
+        throw new ChatCompletionError('timeout', timeoutMsg);
+      }
+      throw new ChatCompletionError('network', uiText('无法连接 DeepSeek 联网搜索。'));
+    }
+    if(response.status!==200){
+      const msg=uiText("DeepSeek联网检索返回HTTP {0}；本批不自动重发", response.status);
+      if(response.status===408||response.status===502||response.status===504||response.status>=500){
+        throw new ChatCompletionError('timeout', msg, response.status);
+      }
+      throw new Error(msg);
+    }
     if(response.text.length>2_000_000)throw new Error(uiText("联网检索回执超过2MB，本批不重发"));
     return this.enrichSearch(await parseDeepseekSearch(response.text,queries,24),settings);
   }
@@ -374,6 +541,7 @@ export default class SourceWorkbench extends Plugin implements WorkbenchHost {
   }
   private async publicReading(settings: Settings, page = 1, automatic = false): Promise<ExplorationSearchResult> {
     const empty = (warning: string) => ({ candidates: [], snapshots: [], warnings: [warning], credits: 0 });
+    if (!settings.companionEnabled || !settings.serviceToken) return empty(publicReadingUnavailable);
     if (automatic && this.publicReadingMissing(settings)) return empty(publicReadingUpgrade);
     const requestDate = beijingDate();
     try {
@@ -393,7 +561,7 @@ export default class SourceWorkbench extends Plugin implements WorkbenchHost {
     const query={topics:groups?[...new Set(groups.map(g=>g.section))]:settings.discoveryTopics,...(groups?{groups}:{})};
     const result=(message:string)=>searchResultSchema.parse({candidates:[],snapshots:[],warnings:message?[message]:[],credits:0});
     if(!settings.xEnabled)return Promise.resolve(result(''));
-    if(!settings.serviceToken)return Promise.resolve(result(uiText('X热门帖未接通：请先连接本机材料服务')));
+    if(!settings.companionEnabled||!settings.serviceToken)return Promise.resolve(result(uiText('X热门帖未接通：请先连接本机材料服务')));
     if(settings.xProvider==='socialdata'&&!settings.socialDataKey)return Promise.resolve(result(uiText('SocialData未配置Key，其他发现渠道继续运行')));
     const key=JSON.stringify([settings.serviceUrl,settings.serviceToken,settings.xProvider,settings.socialDataKey,beijingDate(),query]);
     const pending=this.pendingXSearch.get(key);
@@ -409,13 +577,13 @@ export default class SourceWorkbench extends Plugin implements WorkbenchHost {
     const parseSearchResult = (value: unknown) => searchResultSchema.parse(value);
     const groups=settings.recommendationMode==='x'?parseXProfile(settings.xProfile):undefined;
     const web = nativeSearch ? this.searchDeepseek(settings)
-      : settings.serviceToken && settings.searchProvider !== 'deepseek-web' && (settings.searchProvider !== 'tavily' || settings.searchKey)
+      : settings.companionEnabled && settings.serviceToken && settings.searchProvider !== 'deepseek-web' && (settings.searchProvider !== 'tavily' || settings.searchKey)
         ? this.service('/v1/exploration/search',{provider:settings.searchProvider,queries:settings.searchQueries.split('\n'),key:settings.searchProvider==='tavily'?settings.searchKey:''},settings).then(parseSearchResult)
         : Promise.resolve(empty(''));
     const x = this.findX(settings);
     const [webResult, xResult, publications] = await Promise.allSettled([
       withTimeout(web,35_000,uiText('网页渠道本轮超时')),withTimeout(x,settings.xProvider === 'free' ? 205_000 : 100_000,uiText('X 渠道本轮超时')),
-      settings.serviceToken ? readPublic() : Promise.resolve(empty('连接新版材料服务后可读取更多公开网站。')),
+      settings.companionEnabled && settings.serviceToken ? readPublic() : Promise.resolve(empty('连接新版材料服务后可读取更多公开网站。')),
     ]);
     const first=webResult.status==='fulfilled'?webResult.value:empty(uiText("网页检索暂时没有返回结果。"));
     const second=xResult.status==='fulfilled'?xResult.value:empty(uiText("X搜索或回执保存未完成；本日不重发，请查看X连接状态"));
@@ -424,7 +592,7 @@ export default class SourceWorkbench extends Plugin implements WorkbenchHost {
     return mergeDailySearch(first, authoredX, publications.status === 'fulfilled' ? publications.value : empty(publicReadingUnavailable));
   }
   async refreshXStatus(settings=structuredClone(this.settings)) {
-    let summary = !settings.xEnabled ? uiText("X热门搜索已关闭") : !settings.serviceToken ? uiText("X热门搜索未接通 · 材料服务未连接") : settings.xProvider === 'socialdata' && !settings.socialDataKey ? uiText("SocialData未接通 · Key未配置") : '';
+    let summary = !settings.xEnabled ? uiText("X热门搜索已关闭") : !settings.companionEnabled || !settings.serviceToken ? uiText("X热门搜索未接通 · 材料服务未连接") : settings.xProvider === 'socialdata' && !settings.socialDataKey ? uiText("SocialData未接通 · Key未配置") : '';
     if (!summary) {
       try {
         if (settings.xProvider === 'free') {
@@ -438,37 +606,44 @@ export default class SourceWorkbench extends Plugin implements WorkbenchHost {
     return summary;
   }
   async enrichSearch(search: ReturnType<typeof searchResultSchema.parse>,settings:Settings) {
-    if(!settings.serviceToken)return {...search,warnings:[...search.warnings,uiText("材料服务未连接，尚未核对原网页与节目链接")].slice(0,8)};
+    if(!settings.companionEnabled||!settings.serviceToken)return {...search,warnings:[...search.warnings,uiText("材料服务未连接，尚未核对原网页与节目链接")].slice(0,8)};
     try{const evidence=searchResultSchema.parse(await this.service('/v1/exploration/evidence',{candidates:search.candidates},settings));return searchResultSchema.parse({...search,candidates:evidence.candidates,snapshots:[...search.snapshots,...evidence.snapshots].slice(0,14),warnings:[...evidence.warnings,...search.warnings.filter(message=>!message.startsWith('部分候选只有标题')),...(evidence.candidates.some(item=>item.coverage==='metadata')?[uiText("部分候选只有标题，证据不足时不推荐")]:[])].slice(0,8)});}
     catch{return {...search,warnings:[...search.warnings,uiText("原页核对服务未完成，保留首次联网结果，不重发模型检索")].slice(0,8)};}
   }
   private automaticDiscovery = new Set<string>();
   private lastAutomaticDiscovery = new WeakMap<ReadingLibrary, { settings: Settings; date: string; finishedAt: number }>();
   private autoExplore() {
-    if (this.unloaded || !this.library || this.migrating || (!this.settings.autoExplore&&!this.settings.projectAuto) || this.configurationIssue) return;
+    // v2.0 uses on-demand GitHub Teardowns 2.0 and does not render legacy projectReport;
+    // never silently dispatch hidden paid generateProject(true) calls for migrated projectAuto profiles.
+    if (this.unloaded || !this.library || this.migrating || !this.settings.autoExplore || this.configurationIssue) return;
     const reading = this.library, key=this.binding(reading).key;
     if (this.automaticDiscovery.has(key)) return;
     const date = beijingDate(), settings = this.settings;
     const previous = this.lastAutomaticDiscovery.get(reading);
     if (previous?.date === date && previous.settings === settings && Date.now() - previous.finishedAt < 60_000) return;
     this.automaticDiscovery.add(key);
-    const discovery=this.settings.autoExplore?this.exploreNow(true):Promise.resolve('');
+    const discovery = (async () => {
+      // Once Discovery 2.0 has any saved run, active attempt, or pending run, the Discover tab renders v2
+      // exclusively and hides legacy exploration results; do not silently bill legacy DeepSeek exploration.
+      // Fail closed if Discovery 2.0 state cannot be read, and re-check across async boundaries so a
+      // concurrent v2 claim can never race with legacy auto-explore.
+      const v2Store = this.discoveryV2For(reading);
+      try {
+        if (await v2Store.hasActiveOrPersistedState()) return;
+      } catch {
+        return;
+      }
+      if (this.unloaded || this.library !== reading || this.settings !== settings) return;
+      return this.exploreNow(true);
+    })();
     void discovery.catch(error => {
       this.showExplorationStatus(reading, settings, date, uiText("探索结果未保存 · {0}", friendlyError(error)));
-    }).then(async () => {
-      if (this.unloaded || reading !== this.library || !this.settings.projectAuto || !this.projectConfigured) return;
-      const projectDate = beijingDate(), projectKey = this.syncKey(reading, this.settings);
-      try { await this.generateProject(true); }
-      catch (error) {
-        this.projectIssues.set(reading, { date: projectDate, key: projectKey, message: friendlyError(error) });
-        if (reading === this.library) this.refresh();
-      }
     }).finally(() => {
       this.lastAutomaticDiscovery.set(reading, { settings, date, finishedAt: Date.now() });
       this.automaticDiscovery.delete(key);
       const current = this.settings;
       if (reading === this.library && (date !== beijingDate() || this.syncKey(reading, settings) !== this.syncKey(reading, current)
-        || settings.autoExplore !== current.autoExplore || settings.projectAuto !== current.projectAuto)) this.autoExplore();
+        || settings.autoExplore !== current.autoExplore)) this.autoExplore();
     });
   }
 
@@ -498,7 +673,7 @@ export default class SourceWorkbench extends Plugin implements WorkbenchHost {
         return await withTimeout(this.service('/v1/projects/discover', { exclude, x, interest: settings.projectInterests }, settings),
           25_000, uiText('项目来源暂时无法读取。'));
       } catch (error) {
-        if (error instanceof MaterialServiceError && error.status === 404) throw new Error(uiText('当前材料服务没有见微接口，请检查连接地址或升级到 0.24.0 及以上。'));
+        if (error instanceof MaterialServiceError && error.status === 404) throw new Error(uiText('采集服务缺少开源项目接口，请检查地址或将服务升级到 0.24.0。'));
         throw error;
       }
     }, messages => this.answerReview(messages, settings, 3200, language));
@@ -521,6 +696,17 @@ export default class SourceWorkbench extends Plugin implements WorkbenchHost {
       : ['growth','cognition','youth'].includes(section) ? 'cognition' : item.entry.kind === 'opinion' ? 'opinion' : 'leisure';
     const isVideo=['youtube.com','youtu.be','bilibili.com'].some(domain=>host===domain||host.endsWith(`.${domain}`));
     const isX=['x.com','www.x.com','twitter.com','www.twitter.com'].includes(host);
+    if (!settings.companionEnabled) {
+      if (isVideo || isX) {
+        throw new Error(uiText("该链接需要启用可选伴侣服务才能直接收录"));
+      }
+      const clipped = await clipUrl(item.candidate.url, obsidianHttpTransport, {
+        title: item.candidate.title,
+        source: item.candidate.source,
+        topic,
+      });
+      return library.import(clipped.material);
+    }
     const response=await this.service(isVideo?'/v1/transcript':isX?'/v1/exploration/x/free/post':'/v1/import',isVideo||isX?{url:item.candidate.url,topic}:{format:'url',url:item.candidate.url,topic},settings) as {material:unknown};
     return library.import(response.material);
   }
@@ -539,69 +725,364 @@ export default class SourceWorkbench extends Plugin implements WorkbenchHost {
     await primary.dismiss(id);
     this.refresh();
   }
-  get guideConfigured() { return !!(this.settings.guideUrl && this.settings.guideModel && this.settings.guideKey); }
+  get guideConfigured() {
+    return isLlmEndpointConfigured({
+      endpointUrl: this.settings.guideUrl,
+      model: this.settings.guideModel,
+      apiKey: this.settings.guideKey,
+    });
+  }
+  async testModelDraft(draft: ModelConnectionDraft): Promise<number> {
+    if (this.testingModel) throw new ChatCompletionError('config', uiText('连接测试正在进行。'));
+    const config = validateModelConnection(draft);
+    this.testingModel = true;
+    try {
+      const { latencyMs } = await testModelConnection({ ...config, timeoutMs: 15_000 }, obsidianChatPostTransport, readerLanguage());
+      return latencyMs;
+    } catch (error) {
+      if (error instanceof ChatCompletionError) throw error;
+      throw new ChatCompletionError('network', uiText('连接测试失败，请检查模型配置。'));
+    } finally {
+      this.testingModel = false;
+    }
+  }
   get reviewActionLabel() { const session = this.reviewSessions.get(this.library); return session?.pendingSave ? uiText("重试保存 AI 导读") : session?.pendingRejected ? uiText("重试保存模型回执") : uiText("生成 AI 精选"); }
   async onload() {
     const savedSettings = await this.loadData(); const restored = restoreSettings(savedSettings); this.settings = restored.settings;configureLanguage(this.settings.interfaceLanguage,getLanguage());
     if(savedSettings==null&&readerLanguage()==='en'){this.settings.learningGoals='Understand the central claim, concrete examples and practical implications.';this.settings.searchQueries='AI technology and research\nLearning, cognition and society';this.settings.explorationGoals='Find original articles, thoughtful posts, videos and podcasts in my selected interests.';}
     if(savedSettings==null){
-      this.sources=[];this.settings.archiveDirectory=this.archiveSuggestion();this.settings.directory='Library';this.settings.wikiLocation='Guanlan Wiki';
+      // Pure-plugin zero-backend default: isolated plugin pool, 3-step onboarding, zero personal sources.
+      this.sources=[];
+      this.settings.usePluginPool=true;
+      this.settings.onboardingCompleted=false;
+      this.settings.companionEnabled=false;
+      this.settings.archiveDirectory='';
+      this.settings.directory='Guanlan';
       if(readerLanguage()==='zh')this.settings.learningGoals='读懂文章的主张、例子与可以用到当前学习和项目的方法。';
     }
     await this.claudian.loadVerification();
     let startupCachePending=false;
     if(restored.repaired)this.configurationIssue=uiText("旧配置无效，自动任务和文件写入已暂停；请检查目录与连接后保存");
-    try{if(this.settings.archiveDirectory){const archive=this.archiveFor(this.settings);await archive.connect(savedSettings==null);this.archives.set(archive.identity,archive);if(savedSettings==null){this.settings.initializedArchives=[archive.identity];this.settings.knownArchiveDirectories=[archive.directory];const target=await this.validateWikiLocations(this.settings);await this.recordWikiLocation(this.settings,target);await this.saveData(this.settings);}}
-      else await this.validateStorage(this.settings.directory);if(!this.settings.archiveDirectory&&!this.settings.directoryApproved&&this.settings.serviceToken&&!this.app.vault.getAbstractFileByPath(this.settings.directory))throw new Error(uiText("旧配置的阅读目录不存在；请确认位置后保存，不会自动在旧位置创建目录"));}catch(error){this.configurationIssue=error instanceof Error?error.message:uiText("存储位置需检查");try{startupCachePending=!this.settings.archiveDirectory&&!restored.repaired&&!this.app.vault.getAbstractFileByPath(this.settings.directory)&&(await this.app.vault.adapter.stat(this.settings.directory))?.type==='folder';}catch{}}
+    const startupCorpusRoots = this.activeVaultCorpusRoots();
+    const rClean = (this.settings.readingsDirectory || '').trim().replace(/\\/g, '/').replace(/^\/+|\/+$/g, '').toLowerCase();
+    const wClean = (this.settings.wikiDirectory || '').trim().replace(/\\/g, '/').replace(/^\/+|\/+$/g, '').toLowerCase();
+    if (rClean && wClean && (rClean === wClean || rClean.startsWith(wClean + '/') || wClean.startsWith(rClean + '/'))) {
+      const overlapIssue = uiText('精读卡目录与主题 Wiki 目录不能相同或互相包含，请选择两个独立目录');
+      this.pausedNoteRoots.set(this.settings.readingsDirectory, overlapIssue);
+      this.pausedNoteRoots.set(this.settings.wikiDirectory, overlapIssue);
+      new Notice(overlapIssue);
+    }
+    for (const root of [this.settings.readingsDirectory, this.settings.wikiDirectory]) {
+      if (!root) continue;
+      const cleanRoot = root.trim().replace(/\\/g, '/').replace(/^\/+|\/+$/g, '').toLowerCase();
+      const overlap = startupCorpusRoots.find(corpusRaw => {
+        const corpus = corpusRaw.trim().replace(/\\/g, '/').replace(/^\/+|\/+$/g, '').toLowerCase();
+        return Boolean(corpus && (cleanRoot === corpus || cleanRoot.startsWith(corpus + '/') || corpus.startsWith(cleanRoot + '/')));
+      });
+      if (overlap) {
+        const issue = uiText('知识笔记目录不能与阅读语料库目录重叠（{0}），请选择独立目录', overlap);
+        this.pausedNoteRoots.set(root, issue);
+        new Notice(issue);
+      } else if (this.settings.initializedNoteDirectories.includes(root) && !(this.app.vault.getAbstractFileByPath(root) instanceof TFolder)) {
+        this.pausedNoteRoots.set(root, uiText("知识笔记目录已移动或删除，写入已暂停；请恢复原目录，或选择新的独立目录后保存"));
+      }
+    }
+    try{
+      if(this.settings.archiveDirectory){
+        const archive=this.archiveFor(this.settings);
+        await archive.connect(false);
+        this.archives.set(archive.identity,archive);
+      } else if (!this.settings.usePluginPool) {
+        await this.validateStorage(this.settings.directory);
+        if(!this.settings.directoryApproved&&this.settings.serviceToken&&!this.app.vault.getAbstractFileByPath(this.settings.directory))throw new Error(uiText("旧配置的阅读目录不存在；请确认位置后保存，不会自动在旧位置创建目录"));
+      }
+    }catch(error){this.configurationIssue=error instanceof Error?error.message:uiText("存储位置需检查");try{startupCachePending=!this.settings.archiveDirectory&&!this.settings.usePluginPool&&!restored.repaired&&!this.app.vault.getAbstractFileByPath(this.settings.directory)&&(await this.app.vault.adapter.stat(this.settings.directory))?.type==='folder';}catch{}}
     if(this.configurationIssue){this.settings={...this.settings,autoSync:false,autoExplore:false,autoDailyAi:false};if(!startupCachePending&&!this.configurationIssue.includes('大小写或缓存不一致'))new Notice(this.configurationIssue);}
     addIcon(WORKBENCH_ICON_ID, WORKBENCH_ICON_SVG);
     this.createLibrary(); this.registerView(VIEW, leaf => new WorkbenchView(leaf, this));
     this.registerEvent(this.app.vault.on('rename',(_file,oldPath)=>this.pauseStorage(oldPath)));
     this.registerEvent(this.app.vault.on('delete',file=>this.pauseStorage(file.path)));
-    void this.refreshXStatus();
-    this.addRibbonIcon(WORKBENCH_ICON_ID, uiText(WORKBENCH_NAME), () => void this.activate());
-    this.addCommand({ id: 'open', name: uiText("打开{0}", uiText(WORKBENCH_NAME)), callback: () => void this.activate() });
-    this.addCommand({ id: 'import-url', name: uiText("导入阅读链接"), callback: () => void this.importUrl().catch(error => new Notice(friendlyError(error))) });
-    this.addCommand({ id: 'sync', name: uiText("同步阅读材料"), callback: () => void this.sync().then(message => { this.refresh(); new Notice(message); }).catch(error => new Notice(friendlyError(error))) });
-    this.addCommand({ id: 'daily-note', name: uiText("生成今日阅读笔记"), callback: () => void this.saveDaily().catch(error => new Notice(friendlyError(error))) });
-    this.addCommand({ id: 'daily-ai', name: uiText("生成 AI 精选与导读"), callback: () => void this.reviewDaily().then(message => { this.refresh(); new Notice(message); }).catch(error => new Notice(friendlyError(error))) });
-    this.addCommand({ id: 'explore', name: uiText("探索优质新内容"), callback: () => void this.exploreNow().then(message => new Notice(message)).catch(error => new Notice(friendlyError(error))) });
+    if (this.settings.companionEnabled && this.settings.serviceToken) void this.refreshXStatus();
+    const openWorkbench = () => { void this.activate().catch((error: unknown) => new Notice(friendlyError(error))); };
+    this.addRibbonIcon(WORKBENCH_ICON_ID, uiText('打开阅读工作台'), openWorkbench);
+    this.addCommand({ id: 'open', name: uiText('打开阅读工作台'), callback: openWorkbench });
+    for (const { id, label, command } of workbenchCommands) {
+      this.addCommand({ id, name: uiText(label), callback: () => {
+        void this.runWorkbenchCommand(command).catch((error: unknown) => new Notice(friendlyError(error)));
+      } });
+    }
     this.addSettingTab(new WorkbenchSettings(this.app, this));
     this.autoSyncScheduler = new AutoSync(() => {
-      const settings = { ...this.settings }; const library = this.library;
-      if (!settings.autoSync || !settings.serviceToken || this.migrating) return null;
-      return { key: this.syncKey(library, settings), run: () => this.syncFor(library, settings, true) };
+      const settings = structuredClone(this.settings); const library = this.library;
+      const hasCompanion = settings.companionEnabled && Boolean(settings.serviceToken);
+      const hasDirect = settings.directSources.some(s => s.enabled);
+      if (!settings.autoSync || (!hasCompanion && !hasDirect) || this.migrating) return null;
+      const runKey = this.syncKey(library, settings);
+      return {
+        key: runKey,
+        run: async () => {
+          const parts: string[] = [];
+          let companionOk = false;
+          let companionErr = '';
+          let directOk = false;
+          let directErr = '';
+          if (hasCompanion) {
+            try {
+              parts.push(await this.syncFor(library, settings, true));
+              companionOk = true;
+            } catch (err) {
+              companionErr = err instanceof Error ? err.message : String(err);
+            }
+          }
+          // P0-4: Abort direct sync if library switched mid-run, and use the snapshot sources captured with `library`.
+          if (hasDirect && !this.unloaded && this.library === library) {
+            try {
+              parts.push(await this.syncDirectSourcesFor(library, settings.directSources));
+              directOk = true;
+            } catch (err) {
+              directErr = err instanceof Error ? err.message : String(err);
+            }
+          }
+          // P1-4 & P2-2 & Round 7 P1-3: Accurate, bilingual source-attributed partial/full error reporting.
+          // Prune disabled/changed channels independently so disabling companion mid-sync NEVER resurrects
+          // old companion errors, while still preserving failures from still-enabled direct sources on the same library.
+          const sameLibrary = !this.unloaded && this.library === library;
+          const companionStillActive =
+            sameLibrary
+            && this.settings.companionEnabled
+            && Boolean(this.settings.serviceToken)
+            && this.settings.serviceUrl === settings.serviceUrl
+            && this.settings.serviceToken === settings.serviceToken;
+          const directStillActive = sameLibrary && this.settings.directSources.some(s => s.enabled);
+          const effectiveCompanionErr = companionStillActive ? companionErr : '';
+          const effectiveDirectErr = directStillActive ? directErr : '';
+          if (sameLibrary) {
+            this.companionSyncError = effectiveCompanionErr;
+            this.directSyncError = effectiveDirectErr;
+          }
+          const bannerDetail = this.formatSyncErrorDetail(
+            effectiveCompanionErr,
+            effectiveDirectErr,
+            directOk && directStillActive,
+            companionOk && companionStillActive,
+          );
+          // If the runKey changed mid-sync on the same library (e.g. companion was toggled off or a source was
+          // paused while direct was still in-flight), AutoSync's outcome handler will skip on key mismatch —
+          // surface any still-active channel's failure AND refresh the UI so newly imported items & Last OK appear.
+          if (sameLibrary && this.syncKey(this.library, this.settings) !== runKey) {
+            if (bannerDetail) {
+              this.syncSummary = uiText("材料同步失败，保留已保存内容 · {0}", bannerDetail);
+            }
+            this.refresh();
+          }
+          if (bannerDetail) {
+            throw new Error(bannerDetail);
+          }
+          return parts.filter(Boolean).join(' · ') || 'ok';
+        },
+      };
     }, outcome => {
       if (outcome.key !== this.syncKey(this.library, this.settings)) return;
-      this.syncSummary = outcome.status === 'running' ? uiText("正在同步后台已采集材料…") : outcome.status === 'completed' ? uiText("已采集材料已同步 · {0}", new Date().toLocaleTimeString(readerLanguage(), { timeZone: 'Asia/Shanghai' })) : uiText("材料同步失败，保留已保存内容 · {0}", uiText(outcome.message ?? ''));
+      this.syncSummary = outcome.status === 'running' ? uiText("正在同步订阅与材料…") : outcome.status === 'completed' ? uiText("已同步订阅材料 · {0}", new Date().toLocaleTimeString(readerLanguage())) : uiText("材料同步失败，保留已保存内容 · {0}", uiText(outcome.message ?? ''));
       this.refresh();
     });
     this.configureAutoSync();
     const startupSettings=this.settings;
     const startupIssue=this.configurationIssue;
     this.app.workspace.onLayoutReady(() => { void (async()=>{
-      // The initial Vault lookup can precede Obsidian's folder cache. Recheck the
-      // same full contract once ready; damaged configuration and missing folders
-      // remain paused. Never replace settings already saved by the user.
       if(!restored.repaired&&(startupCachePending||startupIssue.includes('大小写或缓存不一致'))&&this.settings===startupSettings&&this.configurationIssue===startupIssue){
         try{await this.validateStorage(this.settings.directory);if(this.settings===startupSettings&&this.configurationIssue===startupIssue){this.settings={...restored.settings};this.configurationIssue='';this.configureAutoSync();this.refresh();}}
         catch{if(this.settings===startupSettings&&this.configurationIssue===startupIssue)new Notice(startupIssue);}
       }
       void this.autoSyncScheduler?.request(); this.autoExplore();
     })(); });
-    this.explorationTimer = window.setInterval(() => this.autoExplore(), 60 * 60_000);
+    this.registerInterval(window.setInterval(() => this.autoExplore(), 60 * 60_000));
     this.registerDomEvent(window, 'focus', () => this.autoExplore());
     this.registerDomEvent(document, 'visibilitychange', () => { if (!document.hidden) this.autoExplore(); });
-    this.knowledgeTimer=window.setInterval(()=>void this.drainKnowledge(),15_000);
+    this.registerInterval(window.setInterval(() => void this.drainKnowledge(), 15_000));
     if (restored.migrated&&!this.configurationIssue) void this.saveSettings().catch(() => new Notice(uiText("旧伴读配置清理未保存，请在连接与设置中保存配置；每日导读配置已保留")));
-    void this.refreshSubscriptions();
+    if (this.settings.companionEnabled && this.settings.serviceToken) void this.refreshSubscriptions();
   }
-  onunload() {this.unloaded=true; this.autoSyncScheduler?.stop(); if (this.autoSyncTimer !== undefined) window.clearInterval(this.autoSyncTimer); if (this.explorationTimer !== undefined) window.clearInterval(this.explorationTimer);if(this.knowledgeTimer!==undefined)window.clearInterval(this.knowledgeTimer); }
-  private syncKey(library: ReadingLibrary, settings: Settings) { return JSON.stringify([this.binding(library).key, settings.serviceUrl, settings.serviceToken]); }
+  onunload() {
+    this.unloaded = true;
+    this.autoSyncScheduler?.stop();
+  }
+  libraryKey(library: ReadingLibrary = this.library): string {
+    return this.binding(library).key;
+  }
+  private formatSyncErrorDetail(
+    companionErr: string,
+    directErr: string,
+    directOk: boolean,
+    companionOk: boolean,
+  ): string {
+    const isEn = readerLanguage() === 'en';
+    if (companionErr && directErr) {
+      return isEn
+        ? `Companion and direct feed sync failed (Companion: ${companionErr}; Direct: ${directErr})`
+        : `伴侣后台与直连订阅均同步失败（伴侣：${companionErr}；直连：${directErr}）`;
+    }
+    if (companionErr) {
+      return directOk
+        ? (isEn ? `Direct feeds updated, but companion sync failed: ${companionErr}` : `直连订阅已更新，但伴侣后台同步失败：${companionErr}`)
+        : (isEn ? `Companion sync failed: ${companionErr}` : `伴侣后台同步失败：${companionErr}`);
+    }
+    if (directErr) {
+      return companionOk
+        ? (isEn ? `Companion synced, but direct feed sync failed: ${directErr}` : `伴侣后台已同步，但直连订阅失败：${directErr}`)
+        : (isEn ? `Direct feed sync failed: ${directErr}` : `直连订阅同步失败：${directErr}`);
+    }
+    return '';
+  }
+  private refreshSyncSummaryFromErrors() {
+    if (!this.settings.companionEnabled || !this.settings.serviceToken) {
+      this.companionSyncError = '';
+    }
+    if (!this.settings.directSources.some(s => s.enabled)) {
+      this.directSyncError = '';
+    }
+    const detail = this.formatSyncErrorDetail(
+      this.companionSyncError,
+      this.directSyncError,
+      !this.directSyncError && this.settings.directSources.some(s => s.enabled),
+      !this.companionSyncError && this.settings.companionEnabled && Boolean(this.settings.serviceToken),
+    );
+    this.syncSummary = detail ? uiText("材料同步失败，保留已保存内容 · {0}", detail) : '';
+  }
+  clearDirectSyncError() {
+    const hadDirectErr = Boolean(this.directSyncError);
+    const staleCompanionErr =
+      Boolean(this.companionSyncError)
+      && (!this.settings.companionEnabled || !this.settings.serviceToken);
+    if (staleCompanionErr) this.companionSyncError = '';
+    if (!hadDirectErr && !staleCompanionErr) return;
+    // Always reconcile directSyncError against live enabled sources that STILL have an active error,
+    // so recovering, pausing, or removing one failing source immediately drops it even when another source still fails.
+    const lang = readerLanguage() === 'en' ? 'en' : 'zh';
+    const remaining = this.settings.directSources
+      .filter(s => s.enabled && s.lastErrorCode)
+      .map(s => {
+        const msg = formatDirectErrorMessage(s.lastErrorCode, s.lastErrorMessage, lang);
+        return lang === 'en' ? `${s.name} (${msg})` : `${s.name}（${msg}）`;
+      });
+    this.directSyncError = remaining.join(lang === 'en' ? '; ' : '；');
+    this.refreshSyncSummaryFromErrors();
+    this.refresh();
+  }
+  private syncKey(library: ReadingLibrary, settings: Settings) {
+    return JSON.stringify([
+      this.binding(library).key,
+      settings.companionEnabled,
+      settings.serviceUrl,
+      settings.serviceToken,
+      settings.directSources.some(s => s.enabled),
+    ]);
+  }
+  private async syncDirectSourcesFor(
+    library: ReadingLibrary,
+    capturedSources: Settings['directSources'] = this.settings.directSources,
+  ): Promise<string> {
+    if (this.unloaded || this.library !== library) return 'direct:0';
+    const sources: DirectSource[] = capturedSources.map(s => ({
+      id: s.id,
+      name: s.name,
+      url: s.url,
+      kind: s.kind,
+      category: s.category,
+      topic: s.topic,
+      enabled: s.enabled,
+      autoFetchFullText: s.autoFetchFullText,
+      etag: s.etag,
+      lastModified: s.lastModified,
+      lastAttemptAt: s.lastAttemptAt,
+      lastSuccessAt: s.lastSuccessAt,
+      lastErrorCode: s.lastErrorCode as DirectSource['lastErrorCode'],
+      lastErrorMessage: s.lastErrorMessage,
+      lastImportedCount: s.lastImportedCount,
+    }));
+    const syncTokens = this.beginSourceSync(sources.filter(s => s.enabled).map(s => s.id));
+    const outcomes = await syncAllDirectSources(sources, obsidianHttpTransport, library, {
+      canAutoFetchFullText: source => !this.unloaded && this.library === library
+        && Boolean(this.settings.directSources.find(s => s.id === source.id && s.enabled && s.autoFetchFullText)),
+    });
+    const totalImported = outcomes.reduce((sum, o) => sum + o.imported, 0);
+    if (this.unloaded || this.library !== library) return `direct:${totalImported}`;
+    const byId = new Map(outcomes.map(o => [o.source.id, o]));
+    // Serialize metadata merge inside this.saving so concurrent applySettings() writes are never reverted.
+    // Advance monotonic success/error generations ONLY in onCommitted strictly after saveData() succeeds.
+    let pendingCommits: Array<{ id: string; token: number; isError: boolean }> = [];
+    await this.updateSettings(
+      current => {
+        if (this.unloaded || this.library !== library) return null;
+        pendingCommits = [];
+        const merged = current.directSources.map(existing => {
+          const outcome = byId.get(existing.id);
+          if (!outcome) return existing;
+          const isError = outcome.status === 'error';
+          // Skip stamping an in-flight failure onto a paused source, while still persisting real 200/304 success
+          // metadata when already-imported articles landed before or after pause.
+          if (!existing.enabled && isError) return existing;
+          // Pure read-only guard against out-of-order overwrites (immune to wall-clock rollback and save failures).
+          const token = syncTokens.get(existing.id);
+          if (token !== undefined && !this.canApplySourceOutcome(existing.id, token, isError)) {
+            return existing;
+          }
+          if (token !== undefined) pendingCommits.push({ id: existing.id, token, isError });
+          const next = outcome.source;
+          if (isError) {
+            // Preserve previously committed success receipt (etag / lastModified / lastSuccessAt / lastImportedCount)
+            // so a failing request started from an older snapshot never wipes a newer committed 200 receipt!
+            return {
+              ...existing,
+              lastAttemptAt: next.lastAttemptAt,
+              lastErrorCode: next.lastErrorCode,
+              lastErrorMessage: next.lastErrorMessage,
+            };
+          }
+          return {
+            ...existing,
+            etag: next.etag,
+            lastModified: next.lastModified,
+            lastAttemptAt: next.lastAttemptAt,
+            lastSuccessAt: next.lastSuccessAt,
+            lastErrorCode: undefined,
+            lastErrorMessage: undefined,
+            lastImportedCount: next.lastImportedCount,
+          };
+        });
+        return { ...current, directSources: merged };
+      },
+      () => this.recordCommittedSourceOutcomes(pendingCommits),
+    );
+    const activeById = new Map(this.settings.directSources.filter(s => s.enabled).map(s => [s.id, s]));
+    const lang = readerLanguage() === 'en' ? 'en' : 'zh';
+    const failureDetails: string[] = [];
+    for (const o of outcomes) {
+      if (o.status !== 'error') continue;
+      const current = activeById.get(o.source.id);
+      if (!current) continue;
+      const token = syncTokens.get(o.source.id);
+      if (token === undefined || this.isSourceErrorCurrent(o.source.id, token)) {
+        const msg = formatDirectErrorMessage(o.errorCode ?? o.source.lastErrorCode, o.errorMessage, lang);
+        failureDetails.push(lang === 'en' ? `${current.name} (${msg})` : `${current.name}（${msg}）`);
+      } else if (current.lastErrorCode) {
+        // A newer sync on this source already committed its own error (e.g. manual 429 before this older 503):
+        // report the newer committed error rather than falsely declaring the direct sync batch successful!
+        const msg = formatDirectErrorMessage(current.lastErrorCode, current.lastErrorMessage, lang);
+        failureDetails.push(lang === 'en' ? `${current.name} (${msg})` : `${current.name}（${msg}）`);
+      }
+    }
+    if (failureDetails.length > 0) {
+      throw new Error(failureDetails.join(lang === 'en' ? '; ' : '；'));
+    }
+    return `direct:${totalImported}`;
+  }
   private configureAutoSync() {
     if (this.autoSyncTimer !== undefined) window.clearInterval(this.autoSyncTimer);
     this.autoSyncTimer = undefined;
-    if (this.settings.autoSync) this.autoSyncTimer = window.setInterval(() => { void this.autoSyncScheduler?.request(); }, this.settings.syncIntervalMinutes * 60_000);
+    if (this.settings.autoSync) {
+      this.autoSyncTimer = this.registerInterval(window.setInterval(() => { void this.autoSyncScheduler?.request(); }, this.settings.syncIntervalMinutes * 60_000));
+    }
   }
   createLibrary() { let archive:DiskArchive|undefined;
     try{archive=this.settings.archiveDirectory?this.archiveFor(this.settings):undefined;}
@@ -609,6 +1090,18 @@ export default class SourceWorkbench extends Plugin implements WorkbenchHost {
       this.library=new ReadingLibrary(files,'Guanlan-Recovery');this.bindings.set(this.library,{key:this.library.root,files});return;}
 
     if(archive)this.archives.set(archive.identity,archive);
+    if (!archive && this.settings.usePluginPool) {
+      const poolStore = new PluginPoolStore(this.app, 'pool');
+      const key = `plugin-pool:${poolStore.baseDir}`;
+      let library = this.libraries.get(key);
+      if (!library) {
+        library = new ReadingLibrary(poolStore, poolStore.root);
+        this.libraries.set(key, library);
+        this.bindings.set(library, { key, files: poolStore });
+      }
+      this.library = library;
+      return;
+    }
     const root=archive?.root??readingRoot(this.settings.directory), key=archive?.identity??root;
     let library=this.libraries.get(key);
     if(!library){
@@ -625,7 +1118,19 @@ export default class SourceWorkbench extends Plugin implements WorkbenchHost {
     await new ReadingLibrary(new VaultStore(this.app,root),root).checkpoint();return root;
   }
   async saveSettings() {
-    const snapshot = structuredClone(this.settings); const result = this.saving.then(() => this.saveData(snapshot)); this.saving = result.catch(() => {}); await result;
+    await this.updateSettings(current => current);
+  }
+  async updateSettings(updater: (current: Settings) => Settings | null, onCommitted?: () => void) {
+    const result = this.saving.then(async () => {
+      const next = updater(this.settings);
+      if (!next) return;
+      const snapshot = structuredClone(next);
+      await this.saveData(settingsForStorage(snapshot));
+      this.settings = snapshot;
+      onCommitted?.();
+    });
+    this.saving = result.catch(() => {});
+    await result;
   }
   corpusLocation(value:string, inner:string) {
     const location=value.trim(), home=this.physicalVault();
@@ -648,7 +1153,9 @@ export default class SourceWorkbench extends Plugin implements WorkbenchHost {
     if(libraries.length>1)throw new Error(uiText('这个库外目录有多个语料库，请填写其中一个阅读子目录的绝对路径。'));
     return {directory:readingRoot(inner),archiveDirectory:resolved};
   }
-  get canCopyCorpus(){return !!this.library&&!this.binding().archive&&!this.configurationIssue;}
+  get canCopyCorpus() {
+    return this.bindings.get(this.library)?.files instanceof VaultStore && !this.configurationIssue;
+  }
   private corpusBusy(library:ReadingLibrary) {
     const discovery=this.explorationFor(library), legacy=this.explorationFor(library,true), project=this.projectFor(library), review=this.reviewSessions.get(library);
     const unsavedProgress=this.app.workspace.getLeavesOfType(VIEW).some(leaf=>leaf.view instanceof WorkbenchView&&leaf.view.workbench?.hasUnsavedProgress(library));
@@ -658,7 +1165,7 @@ export default class SourceWorkbench extends Plugin implements WorkbenchHost {
   async migrateVaultCorpus(destination:string) {
     const library=this.library, binding=this.binding(library), before=this.settings;
     this.assertWritable();
-    if(binding.archive||this.migrating)throw new Error(uiText('复制入口用于当前 Vault 内的阅读库。'));
+    if(!(binding.files instanceof VaultStore)||this.migrating)throw new Error(uiText('复制入口用于当前 Vault 内的阅读库。'));
     if(this.corpusBusy(library))throw new Error(uiText('请先保存阅读进度，等阅读库和 Claudian 当前操作完成后再复制。'));
     const chosen=this.corpusLocation(destination,library.root);
     if(!chosen.archiveDirectory)throw new Error(uiText('请输入 Vault 外的绝对路径。'));
@@ -671,7 +1178,7 @@ export default class SourceWorkbench extends Plugin implements WorkbenchHost {
     try{
       const copied=await copyVaultCorpus(vault,library.root,archive,!before.initializedArchives.includes(archive.identity));
       snapshot.relocatedArchives={...snapshot.relocatedArchives,[archive.identity]:library.root};
-      await this.applySettings(snapshot,library);
+      await this.applySettings(snapshot,library,{githubTokenTouched:false});
       return copied;
     }finally{this.migrating=undefined;this.refresh();this.autoExplore();void this.autoSyncScheduler?.request();}
   }
@@ -693,11 +1200,20 @@ export default class SourceWorkbench extends Plugin implements WorkbenchHost {
     await new WikiFolder(target,this.physicalVault()).connect(!known);
     if(!known)settings.knownWikiLocations.push(target.location);
   }
-  async applySettings(input: Settings, migration?:ReadingLibrary) {
+  async applySettings(input: Settings, migration?:ReadingLibrary, options?:{githubTokenTouched?:boolean}) {
     const snapshot = parseSettings(input);
     const result = this.saving.then(async()=> {
       if(this.migrating&&this.migrating!==migration)throw new Error(uiText('正在复制阅读库，完成后可继续写入。'));
       const wiki=await this.validateWikiLocations(snapshot);
+      const vaultCorpusRoots=[...(!snapshot.usePluginPool&&!snapshot.archiveDirectory?[snapshot.directory]:[]),...this.settings.initializedDirectories,...snapshot.initializedDirectories];
+      const existingNoteRoots=[...this.pausedNoteRoots.keys(),...this.settings.initializedNoteDirectories,...snapshot.initializedNoteDirectories];
+      snapshot.readingsDirectory=await preflightVaultNoteDirectory(this.app,input.readingsDirectory,{forbiddenRoots:vaultCorpusRoots,existingNoteRoots});
+      snapshot.wikiDirectory=await preflightVaultNoteDirectory(this.app,input.wikiDirectory,{isWiki:true,forbiddenRoots:vaultCorpusRoots,existingNoteRoots});
+      const rLower = snapshot.readingsDirectory.toLowerCase();
+      const wLower = snapshot.wikiDirectory.toLowerCase();
+      if (rLower === wLower || rLower.startsWith(wLower + '/') || wLower.startsWith(rLower + '/')) {
+        throw new Error(uiText('精读卡目录与主题 Wiki 目录不能相同或互相包含，请选择两个独立目录'));
+      }
       if(snapshot.archiveDirectory){
         const archive=this.archiveFor(snapshot);
         const known=this.settings.initializedArchives.includes(archive.identity)||this.archives.has(archive.identity)&&this.settings.archiveDirectory!==snapshot.archiveDirectory;
@@ -705,17 +1221,49 @@ export default class SourceWorkbench extends Plugin implements WorkbenchHost {
         snapshot.initializedArchives=[...new Set([...this.settings.initializedArchives,archive.identity])];
         await new ReadingLibrary(archive,archive.root).checkpoint();
         this.archives.set(archive.identity,archive);
-      }else snapshot.directory=await this.validateStorage(snapshot.directory);
+      } else if (!snapshot.usePluginPool) {
+        snapshot.directory=await this.validateStorage(snapshot.directory);
+      }
       await this.recordWikiLocation(snapshot,wiki);
-      snapshot.initializedDirectories=[...new Set([...this.settings.initializedDirectories,...snapshot.initializedDirectories,...(this.app.vault.getAbstractFileByPath(snapshot.directory) instanceof TFolder?[snapshot.directory]:[])])];snapshot.directoryApproved=true;await this.saveData(snapshot); this.settings=snapshot;configureLanguage(snapshot.interfaceLanguage,getLanguage());this.configurationIssue='';this.pausedStorageRoots.delete(snapshot.directory); this.createLibrary(); this.syncSummary=''; this.configureAutoSync(); this.refresh(); void this.refreshSubscriptions(); void this.refreshXStatus(); void this.autoSyncScheduler?.request(); this.autoExplore(); });
+      if (!snapshot.usePluginPool) {
+        snapshot.initializedDirectories=[...new Set([...this.settings.initializedDirectories,...snapshot.initializedDirectories,...(this.app.vault.getAbstractFileByPath(snapshot.directory) instanceof TFolder?[snapshot.directory]:[])])];
+      }
+      snapshot.initializedNoteDirectories=[...new Set([
+        ...this.settings.initializedNoteDirectories,
+        ...snapshot.initializedNoteDirectories,
+        ...(this.app.vault.getAbstractFileByPath(snapshot.readingsDirectory) instanceof TFolder?[snapshot.readingsDirectory]:[]),
+        ...(this.app.vault.getAbstractFileByPath(snapshot.wikiDirectory) instanceof TFolder?[snapshot.wikiDirectory]:[]),
+      ])];
+      // P0-2 & P2-2: Direct sources are mutated exclusively via serialized updateSettings();
+      // always preserve the latest committed directSources inside this.saving so ordinary settings saves
+      // never revert queued pauses, additions, removals, or ETag updates (even under identical timestamps).
+      snapshot.directSources = structuredClone(this.settings.directSources);
+      if (options?.githubTokenTouched === false) {
+        snapshot.githubToken = this.settings.githubToken;
+      }
+      snapshot.directoryApproved=true;await this.saveData(settingsForStorage(snapshot)); this.settings=snapshot;configureLanguage(snapshot.interfaceLanguage,getLanguage());this.configurationIssue='';this.pausedStorageRoots.delete(snapshot.directory);this.pausedNoteRoots.delete(snapshot.readingsDirectory);this.pausedNoteRoots.delete(snapshot.wikiDirectory); this.createLibrary(); this.syncSummary=''; this.companionSyncError=''; this.directSyncError=''; this.configureAutoSync(); this.refresh(); if (snapshot.companionEnabled && snapshot.serviceToken) { void this.refreshSubscriptions(); void this.refreshXStatus(); void this.autoSyncScheduler?.request(); } this.autoExplore(); });
     this.saving=result.catch(()=>{}); await result;
   }
-  async activate() {
-    let leaf = this.app.workspace.getLeavesOfType(VIEW)[0]; if (!leaf) { leaf = this.app.workspace.getLeaf('tab'); await leaf.setViewState({ type: VIEW, active: true }); } await this.app.workspace.revealLeaf(leaf);
-    void this.autoSyncScheduler?.request();
-    this.autoExplore();
+  async activate(runScheduledWork = true) {
+    const workspace = this.app.workspace;
+    let leaf = workspace.getActiveViewOfType(WorkbenchView)?.leaf ?? workspace.getLeavesOfType(VIEW)[0];
+    if (!leaf) {
+      leaf = workspace.getLeaf('tab');
+      await leaf.setViewState({ type: VIEW, active: true });
+    }
+    await workspace.revealLeaf(leaf);
+    if (runScheduledWork) {
+      void this.autoSyncScheduler?.request();
+      this.autoExplore();
+    }
+    return leaf.view instanceof WorkbenchView ? leaf.view : undefined;
   }
-  refresh() { for (const leaf of this.app.workspace.getLeavesOfType(VIEW)) if (leaf.view instanceof WorkbenchView) void leaf.view.workbench?.refresh(); }
+  private async runWorkbenchCommand(command: WorkbenchCommand) {
+    const view = await this.activate(false);
+    if (!view) throw new Error(uiText('阅读工作台未能打开。'));
+    await view.runCommand(command);
+  }
+  refresh() { for (const leaf of this.app.workspace.getLeavesOfType(VIEW)) if (leaf.view instanceof WorkbenchView) void leaf.view.refresh(); }
   configure(section?:SettingsSection) { new ConnectionModal(this.app,this,section).open(); }
   configureSubscriptions() { new SubscriptionsModal(this.app, this, { ...this.settings }).open(); }
   addSource() { new SubscriptionsModal(this.app, this, { ...this.settings }, true).open(); }
@@ -760,7 +1308,7 @@ export default class SourceWorkbench extends Plugin implements WorkbenchHost {
       const task=this.app.vault.getAbstractFileByPath(path);
       if(task instanceof TFile && /\/知识接续\/(?:Guanlan-[a-f0-9]{20}\/)?[a-f0-9]{20}-[a-f0-9]{20}\.md$/.test(path)){await this.app.workspace.getLeaf('tab').openFile(task);return;}
       const bytes=await archive.readBinary(path);if(!bytes)throw new Error('Archive file is missing.');
-      const preview=new Modal(this.app);preview.titleEl.setText(path.split('/').pop()!);
+      const preview=new Modal(this.app);preview.setTitle(path.split('/').pop()!);
       if(path.toLowerCase().endsWith('.pdf')){
         const url=URL.createObjectURL(new Blob([Uint8Array.from(bytes).buffer],{type:'application/pdf'}));
         const embed=preview.contentEl.createEl('iframe',{cls:'sw-archive-pdf'});embed.setAttribute('sandbox','');embed.src=url;preview.onClose=()=>URL.revokeObjectURL(url);
@@ -779,6 +1327,7 @@ export default class SourceWorkbench extends Plugin implements WorkbenchHost {
     const file = this.app.vault.getAbstractFileByPath(path); if (!(file instanceof TFile)) throw new Error(uiText("文件未保存到本地")); await this.app.workspace.getLeaf('tab').openFile(file); }
   openOriginal(url: string) { window.open(webUrl.parse(url), '_blank', 'noopener,noreferrer'); }
   async service(path: string, body?: unknown, settings = { ...this.settings }): Promise<unknown> {
+    if (!settings.companionEnabled) throw new Error(uiText("请先在设置中启用可选伴侣服务"));
     if (!settings.serviceToken) throw new Error(uiText("请先在设置中填写材料服务令牌"));
     const response = await withTimeout(requestUrl({ url: `${apiBase(settings.serviceUrl)}${path}`, method: body === undefined ? 'GET' : 'POST', headers: { Authorization: `Bearer ${settings.serviceToken}`, 'Content-Type': 'application/json' }, body: body === undefined ? undefined : JSON.stringify(body), throw: false }),path === '/v1/exploration/x/free/search' ? 205_000 : path === '/v1/exploration/x/search' ? 110_000 : path === '/v1/exploration/search' ? 90_000 : 45_000,path.startsWith('/v1/exploration/') ? uiText("材料服务响应超时；探索调用结果未知，当日不自动重发") : uiText("材料服务响应超时"));
     let json: unknown; try { json=JSON.parse(response.text); } catch { throw new MaterialServiceError(response.status, uiText("服务返回 HTTP {0}，响应不是有效 JSON", response.status)); }
@@ -834,6 +1383,17 @@ export default class SourceWorkbench extends Plugin implements WorkbenchHost {
           }
           try { await library.saveDaily(dailyOptions(settings), await reviewContext(settings.learningGoals, settings.guideModel, settings.guideUrl),updatesForDay(await library.list(),sourceSnapshot,beijingDate(),settings.updatesPreferences).map(itemKey),this.groupMap(await library.list(),sourceSnapshot)); }
           catch (error) { dailyMessage += uiText("；今日清单未更新：{0}", friendlyError(error)); }
+          if (
+            !background
+            && this.companionSyncError
+            && this.library === library
+            && this.settings.companionEnabled
+            && this.settings.serviceUrl === settings.serviceUrl
+            && this.settings.serviceToken === settings.serviceToken
+          ) {
+            this.companionSyncError = '';
+            this.refreshSyncSummaryFromErrors();
+          }
           const failed = subscriptions.sources.filter(source => source.config.enabled && source.status === 'error').length;
           return uiText("已采集材料已同步{0}{1}{2}{3}", this.library!==library ? uiText("，材料保存在 {0}", library.root) : '', subscriptions.running ? uiText("；后台仍在采集") : failed ? uiText("；{0} 个来源采集未完成，详情见信源", failed) : '', conflicts.length ? uiText("；{0} 个已批注文件保留原内容，请查看材料覆盖说明", conflicts.length) : '', dailyMessage);
         }
@@ -867,7 +1427,7 @@ export default class SourceWorkbench extends Plugin implements WorkbenchHost {
     const sources=this.sources.map(source=>({...source}));
     let session = this.reviewSessions.get(library);
     if (!session) { session = new DailyReviewSession(library); this.reviewSessions.set(library, session); }
-    if (!session.pendingSave && !session.pendingRejected && (!settings.guideUrl || !settings.guideModel || !settings.guideKey)) throw new Error(uiText("请在连接与设置中配置轻处理模型（DeepSeek Flash）的基础地址、模型名和 API Key；规则精选已经可用"));
+    if (!session.pendingSave && !session.pendingRejected && !isLlmEndpointConfigured({ endpointUrl: settings.guideUrl, model: settings.guideModel, apiKey: settings.guideKey })) throw new Error(uiText("请在设置中配置 AI 模型的基础地址、模型名和 API Key；规则精选已经可用"));
     // A pending save bypasses changed configuration and even an empty current candidate list.
     const pending = session.pendingSave ?? session.pendingRejected?.receipt;
     const eligible=await library.list();const keys=new Set(itemKeys??updatesForDay(eligible,sources,beijingDate(),settings.updatesPreferences).map(itemKey));
@@ -879,25 +1439,34 @@ export default class SourceWorkbench extends Plugin implements WorkbenchHost {
     return uiText("AI 导读已保存{0}{1}", this.library !== library ? uiText("于 {0}", library.root) : '', warning);
   }
   async answerReview(messages: ChatMessage[], settings: Settings, maximumTokens=8000, language=readerLanguage()): Promise<ReviewResponse> {
-    const response = await withTimeout(requestUrl({ url: `${apiBase(settings.guideUrl)}/chat/completions`, method: 'POST', headers: { Authorization: `Bearer ${settings.guideKey}`, 'Content-Type': 'application/json' }, body: JSON.stringify({ model: settings.guideModel, messages:language==='en'?messages.map((m,i)=>i===0&&m.role==='system'?{...m,content:m.content+'\nWrite reader-facing reasons, guides and uncertainty in English. Preserve source quotations and JSON keys.'}:m):messages, stream: false, max_tokens: maximumTokens, temperature: 0.2, response_format: { type: 'json_object' }, ...(new URL(settings.guideUrl).origin === 'https://api.deepseek.com' ? { thinking: { type: 'disabled' } } : {}) }), throw: false }), 60_000, uiText("轻处理模型响应超时，调用结果未知且可能已计费；本批不会重复发送，请核对提供方记录"));
-    if (response.status !== 200) throw new Error(uiText("轻处理模型返回 HTTP {0}；本批不会自动重发，请检查配置和提供方记录", response.status));
-    let result: unknown; try { result = JSON.parse(response.text); } catch { throw new Error(uiText("轻处理模型响应不是有效 JSON；本批不会自动重发")); }
-    const choice = asList(field(result, 'choices'))[0];
-    const finishReason = field(choice, 'finish_reason');
-    if (finishReason && finishReason !== 'stop') throw new Error(uiText("轻处理模型生成被截断或中断；本批不会自动重发，请核对提供方记录"));
-    const content = field(choice, 'message', 'content');
-    if (typeof content !== 'string' || !content.trim()) throw new Error(uiText("轻处理模型没有返回有效导读"));
-    const input = field(result, 'usage', 'prompt_tokens');
-    const output = field(result, 'usage', 'completion_tokens');
-    const usage = typeof input === 'number' && Number.isInteger(input) && input >= 0 && typeof output === 'number' && Number.isInteger(output) && output >= 0 ? { inputTokens: input, outputTokens: output } : undefined;
-    return { content, usage };
+    const config: LlmConfig = {
+      endpointUrl: settings.guideUrl, model: settings.guideModel, apiKey: settings.guideKey, protocol: settings.guideProtocol,
+    };
+    const localized = language === 'en' ? messages.map((message, index) => index === 0 && message.role === 'system'
+      ? { ...message, content: message.content + '\nWrite reader-facing reasons, guides and uncertainty in English. Preserve source quotations and JSON keys.' }
+      : message) : messages;
+    const reply = await sendChatCompletion(config, localized, obsidianChatPostTransport, language, {
+      maxOutputTokens: maximumTokens,
+      expectJson: true,
+    });
+    return { content: reply.answer, usage: reply.usage };
   }
   async importUrl() {
     const library=this.library; const settings=structuredClone(this.settings);
-    const input = await new LinkModal(this.app,this.claudianReason).ask(); if (!input) return false;
+    const input = await new LinkModal(this.app, this.hasClaudian ? this.claudianReason : undefined).ask(); if (!input) return false;
     const host=new URL(input.url).hostname;const isX=['x.com','www.x.com','twitter.com','www.twitter.com'].includes(host);const isVideo=['youtube.com','www.youtube.com','m.youtube.com','youtu.be','bilibili.com','www.bilibili.com'].includes(host);
-    const response = await this.service(isVideo?'/v1/transcript':isX?'/v1/exploration/x/free/post':'/v1/import',isVideo||isX?{url:input.url,topic:input.topic}:{ format: 'url', url: input.url, topic: input.topic },settings) as { material: unknown };
-    const saved=await library.import(response.material);this.refresh();if(input.handoff)return this.handoffKnowledge(saved,library,input.mode,false,settings);return this.library===library ? true : uiText("链接已导入 {0}", library.root);
+    let saved: ReadingItem;
+    if (settings.companionEnabled && settings.serviceToken && (isVideo || isX)) {
+      const response = await this.service(isVideo?'/v1/transcript':'/v1/exploration/x/free/post',{url:input.url,topic:input.topic},settings) as { material: unknown };
+      saved = await library.import(response.material);
+    } else if (settings.companionEnabled && settings.serviceToken) {
+      const response = await this.service('/v1/import',{ format: 'url', url: input.url, topic: input.topic },settings) as { material: unknown };
+      saved = await library.import(response.material);
+    } else {
+      const clipped = await clipUrl(input.url, obsidianHttpTransport, { topic: input.topic });
+      saved = await library.import(clipped.material);
+    }
+    this.refresh();if(input.handoff)return this.handoffKnowledge(saved,library,input.mode,false,settings);return this.library===library ? true : uiText("链接已导入 {0}", library.root);
   }
   async importFile() {
     const library=this.library;const settings=structuredClone(this.settings);let saved:ReadingItem;
@@ -906,52 +1475,340 @@ export default class SourceWorkbench extends Plugin implements WorkbenchHost {
     if (!['md','html','htm','pdf','srt','vtt'].includes(extension ?? '')) throw new Error(uiText("支持 Markdown、HTML、PDF、SRT 与 VTT 文件"));
     if (selected.size > 25_000_000) throw new Error(uiText("文件超过 25 MB，请拆分后导入"));
     const format=extension==='md'?'markdown':extension==='pdf'?'pdf':'html';
-    const options=await new FileOptionsModal(this.app,title,format,this.claudianReason).ask(); if(!options) return false;
+    const options=await new FileOptionsModal(this.app, title, format, this.hasClaudian ? this.claudianReason : undefined).ask(); if(!options) return false;
     if (extension === 'srt' || extension === 'vtt') {
       const content=await selected.text();saved=await library.import(transcriptMaterial({title:`${title} · 文字稿`,source:'手动字幕文件',identity:options.identity,topic:options.topic,cues:parseSubtitles(content,true),original:{extension,base64:Buffer.from(content).toString('base64')}}));
     } else if (extension === 'md') {
       const body = await selected.text(); saved=await library.import(materialSchema.parse({ title, source: '手动导入', identity: options.identity, topic: options.topic, kind: 'markdown', capturedAt: new Date().toISOString(), body, coverage: 'full', guideKind: 'excerpt', guide: body.replace(/\s+/g, ' ').slice(0,180), gaps: ['用户投放的 Markdown 原件，未核验其中事实。'], original: { extension: 'md', base64: Buffer.from(body).toString('base64') } }));
-    } else if (['html','htm','pdf'].includes(extension ?? '')) {
-      const response = await this.service('/v1/import', { format, title, identity:options.identity,topic:options.topic, content: extension === 'pdf' ? Buffer.from(await selected.arrayBuffer()).toString('base64') : await selected.text() },settings) as { material: unknown };
+    } else if (extension === 'html' || extension === 'htm') {
+      const rawHtml = await selected.text();
+      if (settings.companionEnabled && settings.serviceToken) {
+        const response = await this.service('/v1/import', { format, title, identity:options.identity,topic:options.topic, content: rawHtml },settings) as { material: unknown };
+        saved=await library.import(response.material);
+      } else {
+        const clipped = clipHtmlToMaterial(rawHtml, `https://example.com/${encodeURIComponent(selected.name)}`, { title, source: '手动导入', topic: options.topic });
+        saved = await library.import({ ...clipped.material, url: undefined, identity: options.identity });
+      }
+    } else if (extension === 'pdf') {
+      const response = await this.service('/v1/import', { format, title, identity:options.identity,topic:options.topic, content: Buffer.from(await selected.arrayBuffer()).toString('base64') },settings) as { material: unknown };
       saved=await library.import(response.material);
     } else throw new Error(uiText("支持 Markdown、HTML 与 PDF 文件"));
     this.refresh();if(options.handoff)return this.handoffKnowledge(saved,library,options.mode,false,settings);return this.library===library ? true : uiText("文件已导入 {0}", library.root);
+  }
+  pickFileDialog(accept?: string): Promise<File | null> { return pickFile(accept); }
+  downloadTextFile(filename: string, contents: string, mime = 'text/plain;charset=utf-8') {
+    const blob = new Blob([contents], { type: mime });
+    const url = URL.createObjectURL(blob);
+    const link = activeDocument.body.createEl('a', { attr: { href: url, download: filename } });
+    link.click();
+    link.remove();
+    window.setTimeout(() => URL.revokeObjectURL(url), 5_000);
   }
 
 }
 class WorkbenchView extends ItemView {
   workbench?: Workbench;
-  private refreshTimer?:number;
+  v2?: WorkbenchV2;
+  private actions: HTMLElement[] = [];
   constructor(leaf: WorkspaceLeaf, private plugin: SourceWorkbench) { super(leaf); }
-  getViewType() { return VIEW; } getDisplayText() { return uiText(WORKBENCH_NAME); } getIcon() { return WORKBENCH_ICON_ID; }
-  async onOpen() { this.contentEl.empty(); this.workbench = new Workbench(this.contentEl, this.plugin); await this.workbench.refresh();this.refreshTimer=window.setInterval(()=>{void this.workbench?.refresh();void this.plugin.refreshSubscriptions();},20_000); }
-  async onClose() { if(this.refreshTimer!==undefined)window.clearInterval(this.refreshTimer);this.workbench?.dispose(); }
+  getViewType() { return VIEW; } getDisplayText() { return uiText(brand); } getIcon() { return WORKBENCH_ICON_ID; }
+  async onOpen() {
+    this.contentEl.empty();
+    const pluginRef = this.plugin;
+    const nativeActions: WorkbenchNativeActions = {
+      setIcon,
+      showMenu: (event, actions) => {
+        const menu = new Menu();
+        for (const action of actions) {
+          if (action.separatorBefore) menu.addSeparator();
+          menu.addItem(item => item
+            .setTitle(action.label)
+            .setIcon(action.icon ?? null)
+            .setDisabled(Boolean(action.disabled))
+            .setChecked(action.checked ?? null)
+            .onClick(() => action.run()));
+        }
+        menu.showAtMouseEvent(event);
+      },
+      openHelpModal: () => {
+        if (activeDocument?.querySelector('.sw-help-modal')) return;
+        new WorkbenchHelpModal(this.app).open();
+      },
+      openQuickClipModal: () => new QuickClipModal(this.app, async url => {
+        const { item, degraded } = await host.clipUrl(url);
+        pluginRef.refresh();
+        return degraded ? uiText('已剪藏「{0}」，暂未取得正文。', item.title) : uiText('已剪藏「{0}」', item.title);
+      }).open(),
+    };
+    const host = createWorkbenchV2Host({
+      app: this.app,
+      nativeActions,
+      get settings() { return pluginRef.settings; },
+      set settings(value) { pluginRef.settings = value; },
+      get library() { return pluginRef.library; },
+      get configurationIssue() { return pluginRef.configurationIssue; },
+      get guideConfigured() { return pluginRef.guideConfigured; },
+      get claudianReason() { return pluginRef.claudianReason; },
+      get subscriptionSummary() { return pluginRef.subscriptionSummary; },
+      get syncSummary() { return pluginRef.syncSummary; },
+      clearDirectSyncError: () => pluginRef.clearDirectSyncError(),
+      beginSourceSync: (ids: readonly string[]) => pluginRef.beginSourceSync(ids),
+      canApplySourceOutcome: (id: string, token: number, isError: boolean) => pluginRef.canApplySourceOutcome(id, token, isError),
+      recordCommittedSourceOutcomes: (commits: readonly { id: string; token: number; isError: boolean }[]) => pluginRef.recordCommittedSourceOutcomes(commits),
+      get libraryDisplayPath() { return pluginRef.libraryDisplayPath; },
+      saveSettings: () => pluginRef.saveSettings(),
+      updateSettings: (updater, onCommitted) => pluginRef.updateSettings(updater, onCommitted),
+      applySettings: next => pluginRef.applySettings(next),
+      filesFor: lib => pluginRef.bindingFor(lib),
+      discoveryV2For: lib => pluginRef.discoveryV2For(lib),
+      githubV2For: lib => pluginRef.githubV2For(lib),
+      vaultNoteStoreFor: dir => pluginRef.vaultNoteStoreFor(dir),
+      openVaultNote: notePath => pluginRef.openVaultNote(notePath),
+      libraryKey: lib => pluginRef.libraryKey(lib),
+      openOriginal: url => pluginRef.openOriginal(url),
+      openFile: filePath => pluginRef.openFile(filePath),
+      configure: section => pluginRef.configure(section),
+      pickFile: accept => pluginRef.pickFileDialog(accept),
+      downloadTextFile: (name, text, mime) => pluginRef.downloadTextFile(name, text, mime),
+      readHistoryHighlights: lib => pluginRef.readHistoryHighlights(lib, []),
+      readExploration: lib => pluginRef.readExploration(lib),
+      exploreNow: () => pluginRef.exploreNow(),
+      collectExploration: item => pluginRef.collectExploration(item),
+      dismissExploration: id => pluginRef.dismissExploration(id),
+      readProjectReport: (lib, date) => pluginRef.readProjectReport(lib, date),
+      generateProject: () => pluginRef.generateProject(),
+      syncCompanion: () => pluginRef.sync(),
+      handoffKnowledge: (item, lib) => pluginRef.handoffKnowledge(item, lib),
+      searchDiscoveryV2Candidates: async settings => {
+        if (!settings.discoveryWebSearch || !settings.guideKey) return [];
+        const res = await pluginRef.searchDeepseek(settings);
+        return res.candidates.map(c => {
+          const parsedDate = c.date ? Date.parse(c.date) : NaN;
+          return {
+            url: c.url,
+            title: c.title,
+            source: c.source || 'Web Search',
+            snippet: c.excerpt || '',
+            ...(Number.isFinite(parsedDate) ? { publishedAt: new Date(parsedDate).toISOString() } : {}),
+          };
+        });
+      },
+    });
+    // The baseline bridge accepts native actions before the view host starts forwarding them.
+    host.nativeActions ??= nativeActions;
+    const onboardingHost = host.onboardingHost;
+    host.onboardingHost = () => {
+      const initial = pluginRef.settings;
+      const resolveDraft = ({ keepSavedKey, ...draft }: OnboardingModelConfig) => {
+        const current = pluginRef.settings;
+        const guideKey = keepSavedKey && sameModelDestination(initial, draft) && sameModelDestination(current, draft)
+          ? current.guideKey : draft.guideKey;
+        return { ...draft, guideKey };
+      };
+      return {
+        ...onboardingHost(),
+        setIcon: nativeActions.setIcon,
+        initialAiConfig: {
+          guideUrl: initial.guideUrl,
+          guideModel: initial.guideModel,
+          guideProtocol: initial.guideProtocol,
+          guidePreset: initial.guidePreset,
+          hasKey: Boolean(initial.guideKey),
+        },
+        testOptionalAiConfig: draft => pluginRef.testModelDraft(resolveDraft(draft)),
+        saveOptionalAiConfig: async draft => {
+          const next = { ...pluginRef.settings, ...resolveDraft(draft) };
+          validateModelConnection(next);
+          await pluginRef.applySettings(next, undefined, { githubTokenTouched: false });
+        },
+      };
+    };
+    this.v2 = new WorkbenchV2(this.contentEl, host);
+    this.actions = [];
+  }
+  async runCommand(command: WorkbenchCommand) {
+    await this.v2?.runCommand(command);
+  }
+  async refresh() {
+    await this.v2?.refresh();
+    await this.workbench?.refresh();
+  }
+  async onClose() {
+    this.v2?.destroy();
+    this.workbench?.dispose();
+    this.v2 = undefined;
+    for (const action of this.actions) action.remove();
+    this.actions = [];
+  }
+}
+
+class WorkbenchHelpModal extends Modal {
+  onOpen() {
+    this.modalEl.addClass('sw-help-modal');
+    this.setTitle(uiText('潮池使用指南'));
+    const body = this.contentEl.createDiv({ cls: 'sw-help-body' });
+    body.createEl('p', {
+      cls: 'sw-help-lead',
+      text: uiText('订阅与剪藏默认进入独立信息池，保持笔记库整洁；只有真正值得长期沉淀的内容，再整理成原生 Markdown 笔记。'),
+    });
+
+    const flowTitle = body.createEl('h3', { cls: 'sw-help-section-title', text: uiText('三步阅读流') });
+    flowTitle.setAttribute('role', 'heading');
+    const steps = body.createDiv({ cls: 'sw-help-steps' });
+    for (const [num, title, desc] of [
+      ['01', '收集入池', '刷新订阅、粘贴链接或拖入本地文件，全部暂存于隔离池。'],
+      ['02', '沉浸批注', '划词高亮、记边注，随时展开侧边 AI 伴读或抓全文。'],
+      ['03', '沉淀入库', '在「整理入库」中生成精读卡，按需融入主题 Wiki。'],
+    ] as const) {
+      const card = steps.createDiv({ cls: 'sw-help-step' });
+      const head = card.createDiv({ cls: 'sw-help-step-head' });
+      head.createSpan({ cls: 'sw-help-step-num', text: num });
+      head.createSpan({ cls: 'sw-help-step-name', text: uiText(title) });
+      card.createEl('p', { cls: 'sw-help-step-desc', text: uiText(desc) });
+    }
+
+    body.createEl('h3', { cls: 'sw-help-section-title', text: uiText('阅读快捷键') });
+    const grid = body.createDiv({ cls: 'sw-shortcut-grid' });
+    for (const [keys, description] of [
+      [['F'], '切换全屏阅读'],
+      [['Esc'], '退出全屏或收起抽屉'],
+      [['J', 'K'], '下一篇 / 上一篇'],
+      [['S'], '切换稍后读'],
+      [['M'], '切换已读'],
+      [['H'], '高亮选中的文字'],
+      [['?'], '打开本使用指南'],
+    ] as const) {
+      const row = grid.createDiv({ cls: 'sw-shortcut-row' });
+      row.createSpan({ cls: 'sw-shortcut-desc', text: uiText(description) });
+      const kbdWrap = row.createSpan({ cls: 'sw-shortcut-keys' });
+      keys.forEach((key, idx) => {
+        if (idx > 0) kbdWrap.createSpan({ cls: 'sw-shortcut-slash', text: '/' });
+        kbdWrap.createEl('kbd', { cls: 'sw-kbd', text: key });
+      });
+    }
+
+    body.createEl('p', {
+      cls: 'sw-help-footnote',
+      text: uiText('提示：在「今日」页粘贴链接按回车即可直接剪藏；右上角链接按钮支持在任意页签快速剪藏。'),
+    });
+  }
+  onClose() { this.contentEl.empty(); }
+}
+
+class QuickClipModal extends Modal {
+  private busy = false;
+  constructor(app: App, private readonly clip: (url: string) => Promise<string>) { super(app); }
+  onOpen() {
+    this.modalEl.addClass('sw-quick-clip-modal');
+    this.setTitle(uiText('快速剪藏链接'));
+    let url = '';
+
+    const form = this.contentEl.createEl('form', { cls: 'sw-quick-clip-form' });
+    form.createEl('p', {
+      cls: 'sw-quick-clip-hint',
+      text: uiText('粘贴文章、公众号、YouTube 或网页链接，将抓取正文并保存到独立信息池。'),
+    });
+
+    const fieldWrap = form.createDiv({ cls: 'sw-quick-clip-field' });
+    const label = fieldWrap.createEl('label', { cls: 'sw-quick-clip-label', text: uiText('原文链接') });
+    const input = fieldWrap.createEl('input', {
+      cls: 'sw-quick-clip-input',
+      attr: {
+        type: 'url',
+        placeholder: 'https://example.com/article',
+        'aria-label': uiText('原文链接'),
+        autocomplete: 'off',
+        spellcheck: 'false',
+      },
+    });
+    label.append(input);
+    input.addEventListener('input', () => {
+      url = input.value.trim();
+      status.setText('');
+      status.removeClass('is-error');
+    });
+
+    const status = form.createEl('p', { cls: 'sw-quick-clip-status', attr: { role: 'status' } });
+
+    const footer = form.createDiv({ cls: 'sw-quick-clip-actions' });
+    const cancelBtn = footer.createEl('button', {
+      cls: 'sw-modal-btn',
+      text: uiText('取消'),
+      attr: { type: 'button' },
+    });
+    cancelBtn.addEventListener('click', () => this.close());
+
+    const submitBtn = footer.createEl('button', {
+      cls: 'mod-cta sw-modal-btn-primary',
+      text: uiText('剪藏到信息池'),
+      attr: { type: 'submit' },
+    });
+
+    const runClip = async () => {
+      if (this.busy) return;
+      url = input.value.trim();
+      if (!webUrl.safeParse(url).success) {
+        status.addClass('is-error');
+        status.setText(uiText('请输入有效的 HTTP/HTTPS 原文链接'));
+        input.focus();
+        return;
+      }
+      this.busy = true;
+      input.disabled = true;
+      submitBtn.disabled = true;
+      cancelBtn.disabled = true;
+      status.removeClass('is-error');
+      status.setText(uiText('正在抓取并剪藏…'));
+      try {
+        new Notice(await this.clip(url));
+        this.close();
+      } catch (error) {
+        status.addClass('is-error');
+        status.setText(friendlyError(error));
+      } finally {
+        this.busy = false;
+        input.disabled = false;
+        submitBtn.disabled = false;
+        cancelBtn.disabled = false;
+      }
+    };
+
+    form.addEventListener('submit', event => {
+      event.preventDefault();
+      void runClip();
+    });
+
+    this.contentEl.ownerDocument.defaultView?.requestAnimationFrame(() => input.focus());
+  }
+  onClose() { this.contentEl.empty(); }
 }
 class LinkModal extends Modal {
-  constructor(app:App,private claudianReason=''){super(app);}
+  constructor(app:App,private claudianReason?: string){super(app);}
   private resolve?: (value: { url: string; topic: Topic;handoff?:boolean;mode?:KnowledgeMode } | null) => void;
   ask() { return new Promise<{ url: string; topic: Topic;handoff?:boolean;mode?:KnowledgeMode } | null>(resolve => { this.resolve = resolve; this.open(); }); }
   onOpen() {
-    this.contentEl.createEl('h2', { text: uiText("添加阅读链接") }); let value = ''; let topic: Topic = 'ai-learning';
+    this.setTitle(uiText('添加阅读链接')); let value = ''; let topic: Topic = 'ai-learning';
     new Setting(this.contentEl).setName(uiText("原文链接")).addText(input => input.setPlaceholder('https://mp.weixin.qq.com/s/…').onChange(next => { value = next; }));
     new Setting(this.contentEl).setName(uiText("学习板块")).addDropdown(input => { for (const key of topics) input.addOption(key, uiText(topicLabels[key])); input.onChange(next => { topic = next as Topic; }); });
     new Setting(this.contentEl).addButton(button => button.setButtonText(uiText("导入")).setCta().onClick(() => { try { const url = webUrl.parse(value.trim()); this.resolve?.({ url, topic }); this.resolve = undefined; this.close(); } catch { new Notice(uiText("请输入有效的 HTTP/HTTPS 原文链接")); } }));
+    if (this.claudianReason === undefined) return;
     new Setting(this.contentEl).setDesc(this.claudianReason||uiText("直接交给 Claudian 当前模型，默认等待讨论。")).addButton(button=>button.setButtonText(uiText("导入并交给 Claudian")).setDisabled(!!this.claudianReason).onClick(()=>{try{const url=webUrl.parse(value.trim());this.resolve?.({url,topic,handoff:true});this.resolve=undefined;this.close();}catch{new Notice(uiText("请输入有效的原文链接"));}}));
-    new Setting(this.contentEl).setDesc(this.claudianReason||uiText("根据原文客观归纳，直接写入 08_LLM Wiki，无需讨论。")).addButton(button=>button.setButtonText(uiText("导入并直接写入 Wiki")).setDisabled(!!this.claudianReason).onClick(()=>{try{const url=webUrl.parse(value.trim());this.resolve?.({url,topic,handoff:true,mode:'direct-wiki'});this.resolve=undefined;this.close();}catch{new Notice(uiText("请输入有效的原文链接"));}}));
+    new Setting(this.contentEl).setDesc(this.claudianReason||uiText("根据原文客观归纳，直接写入配置的知识库目录，无需讨论。")).addButton(button=>button.setButtonText(uiText("导入并直接写入 Wiki")).setDisabled(!!this.claudianReason).onClick(()=>{try{const url=webUrl.parse(value.trim());this.resolve?.({url,topic,handoff:true,mode:'direct-wiki'});this.resolve=undefined;this.close();}catch{new Notice(uiText("请输入有效的原文链接"));}}));
   }
   onClose() { this.resolve?.(null); this.contentEl.empty(); }
 }
 class FileOptionsModal extends Modal {
   private resolve?: (value: {identity:string;topic:Topic;handoff?:boolean;mode?:KnowledgeMode} | null) => void;
-  constructor(app:App,private title:string,private format:string,private claudianReason=''){super(app);}
+  constructor(app:App,private title:string,private format:string,private claudianReason?: string){super(app);}
   ask(){return new Promise<{identity:string;topic:Topic;handoff?:boolean;mode?:KnowledgeMode}|null>(resolve=>{this.resolve=resolve;this.open();});}
   onOpen(){
-    this.contentEl.createEl('h2',{text:uiText("导入 {0}", this.title)});let identity=`local:${this.format}:${this.title}`;let topic:Topic='ai-learning';
+    this.setTitle(uiText('导入 {0}', this.title));let identity=`local:${this.format}:${this.title}`;let topic:Topic='ai-learning';
     new Setting(this.contentEl).setName(uiText("学习板块")).addDropdown(input=>{for(const key of topics) input.addOption(key,uiText(topicLabels[key]));input.onChange(value=>{topic=value as Topic;});});
     new Setting(this.contentEl).setName(uiText("来源标识")).setDesc(uiText("更新同一份文件时保留此标识；同名的不同材料请填写不同标识。")).addText(input=>{input.setValue(identity);input.inputEl.setAttribute('aria-label',uiText("来源标识"));input.onChange(value=>{identity=value.trim();});});
     new Setting(this.contentEl).addButton(button=>button.setButtonText(uiText("确认导入")).setCta().onClick(()=>{if(!identity||identity.length>4096){new Notice(uiText("请填写有效来源标识"));return;}this.resolve?.({identity,topic});this.resolve=undefined;this.close();}));
+    if (this.claudianReason === undefined) return;
     new Setting(this.contentEl).setDesc(this.claudianReason||uiText("直接交给 Claudian 当前模型，默认等待讨论。")).addButton(button=>button.setButtonText(uiText("导入并交给 Claudian")).setDisabled(!!this.claudianReason).onClick(()=>{if(!identity||identity.length>4096){new Notice(uiText("请填写有效来源标识"));return;}this.resolve?.({identity,topic,handoff:true});this.resolve=undefined;this.close();}));
-    new Setting(this.contentEl).setDesc(this.claudianReason||uiText("根据原文客观归纳，直接写入 08_LLM Wiki，无需讨论。")).addButton(button=>button.setButtonText(uiText("导入并直接写入 Wiki")).setDisabled(!!this.claudianReason).onClick(()=>{if(!identity||identity.length>4096){new Notice(uiText("请填写有效来源标识"));return;}this.resolve?.({identity,topic,handoff:true,mode:'direct-wiki'});this.resolve=undefined;this.close();}));
+    new Setting(this.contentEl).setDesc(this.claudianReason||uiText("根据原文客观归纳，直接写入配置的知识库目录，无需讨论。")).addButton(button=>button.setButtonText(uiText("导入并直接写入 Wiki")).setDisabled(!!this.claudianReason).onClick(()=>{if(!identity||identity.length>4096){new Notice(uiText("请填写有效来源标识"));return;}this.resolve?.({identity,topic,handoff:true,mode:'direct-wiki'});this.resolve=undefined;this.close();}));
   }
   onClose(){this.resolve?.(null);this.contentEl.empty();}
 }
@@ -971,7 +1828,7 @@ function pickFile(accept='.md,.html,.htm,.pdf,.srt,.vtt'): Promise<File | null> 
 }
 class ConnectionModal extends Modal {
   constructor(app:App,private plugin:SourceWorkbench,private section?:SettingsSection){super(app);}
-  onOpen(){this.modalEl.addClass('sw-settings-modal');new WorkbenchSettings(this.app,this.plugin).renderInto(this.contentEl,this.section);}
+  onOpen(){this.setTitle(uiText('偏好设置'));this.modalEl.addClass('sw-settings-modal');new WorkbenchSettings(this.app,this.plugin).renderInto(this.contentEl,this.section);}
   onClose(){this.contentEl.empty();}
 }
 class SubscriptionsModal extends Modal {
@@ -980,7 +1837,7 @@ class SubscriptionsModal extends Modal {
   constructor(app: App, private plugin: SourceWorkbench, private connection: Settings, private openAdd = false) { super(app); }
   async onOpen() {
     this.modalEl.addClass('sw-subscriptions-modal');
-    this.contentEl.createEl('h2', { text: uiText("来源订阅") });
+    this.setTitle(uiText('来源订阅'));
     this.contentEl.createEl('p', { text: uiText("粘贴公众号或其他 RSS/Atom、YouTube 频道主页或 B站 UP 主页即可添加。订阅开关在“信源”页点击即保存；本窗口修改后请保存。") });
     const container = this.contentEl.createDiv();
     try {
@@ -1001,10 +1858,10 @@ class SubscriptionsModal extends Modal {
       if (this.closed) return;
       for (const source of view.sources) {
         const status = ({ 'not-configured': uiText("未配置更新链接"), paused: uiText("已暂停"), waiting: uiText("等待检查"), running: uiText("正在检查"), ok: uiText("检查成功"), error: uiText("检查失败") })[source.status];
-        const checked = source.lastAttempt ? new Date(source.lastAttempt).toLocaleString('zh-CN', { timeZone: 'Asia/Shanghai' }) : uiText("尚未实采");
+        const checked = source.lastAttempt ? new Date(source.lastAttempt).toLocaleString(readerLanguage()) : uiText("尚未实采");
         const node = receipts.get(source.config.id);
         if (node) {
-          node.textContent = uiText("{0} · {1} · 本轮新增 {2} 项{3}{4}{5}{6}{7}{8}", source.status === 'error' ? subscriptionStatusText(source) : status, checked, source.imported, source.catchupImported ? uiText("（其中补收旧文 {0} 项）", source.catchupImported) : '', source.collectionMethod === 'browser' ? uiText(" · 本机浏览器补抓") : '', source.config.platform === 'youtube' && source.collectionMethod === 'direct-api' ? uiText(" · YouTube官方接口") : '', source.pending ? uiText(" · 待继续 {0} 项", source.pending) : '', source.error ? `\n${redactCollectionError(source.error)}` : '', source.lastFailure ? uiText("\n最近失败 {0}：{1}", new Date(source.lastFailure.checkedAt).toLocaleString('zh-CN', { timeZone: 'Asia/Shanghai' }), source.lastFailure.message) : '');
+          node.textContent = uiText("{0} · {1} · 本轮新增 {2} 项{3}{4}{5}{6}{7}{8}", source.status === 'error' ? subscriptionStatusText(source) : status, checked, source.imported, source.catchupImported ? uiText("（其中补收旧文 {0} 项）", source.catchupImported) : '', source.collectionMethod === 'browser' ? uiText(" · 本机浏览器补抓") : '', source.config.platform === 'youtube' && source.collectionMethod === 'direct-api' ? uiText(" · YouTube官方接口") : '', source.pending ? uiText(" · 待继续 {0} 项", source.pending) : '', source.error ? `\n${redactCollectionError(source.error)}` : '', source.lastFailure ? uiText("\n最近失败 {0}：{1}", new Date(source.lastFailure.checkedAt).toLocaleString(readerLanguage()), source.lastFailure.message) : '');
           if(source.filtered)node.append(' · '+uiText('按关键词略过 {0} 项',source.filtered));
         }
       }
@@ -1059,7 +1916,7 @@ class SubscriptionsModal extends Modal {
       if (!config.topic) { config.categoryId = 'leisure'; config.topic = 'leisure'; }
       const group = container.createDiv(); groups.set(config.id, group);
       group.hidden = config.id !== initial.sources[0]!.config.id;
-      group.createEl('h3', { text: source.name });
+      new Setting(group).setName(source.name).setHeading();
       new Setting(group).setName(uiText("显示名称")).addText(input => input.setValue(config.name ?? source.name).onChange(value => { config.name = value.trim(); }));
       new Setting(group).setName(uiText("更新链接")).setDesc(['wechat', 'rss'].includes(config.platform) ? uiText("RSS/Atom 更新链接；可能包含私人订阅凭证，默认隐藏。") : uiText("YouTube 使用频道 RSS；B站使用已配置的 RSSHub 更新链接。")).addText(input => {
         input.setValue(config.feedUrl); input.inputEl.type = ['wechat', 'rss'].includes(config.platform) ? 'password' : 'text';
@@ -1079,7 +1936,7 @@ class SubscriptionsModal extends Modal {
         input.inputEl.type='number';input.inputEl.min='1';input.inputEl.max='100';
         input.setValue(config.checkLimit?.toString()??'').onChange(value=>{config.checkLimit=value.trim()?Number(value):undefined;});
       });
-      new Setting(group).setName(uiText('来源优先级')).setDesc(uiText('1 最高，4 最低，用于来讯和拾遗排序。')).addDropdown(input=>{
+      new Setting(group).setName(uiText('来源优先级')).setDesc(uiText('1 最高，4 最低，用于订阅更新与历史推荐排序。')).addDropdown(input=>{
         input.addOption('',uiText('使用默认'));
         for(const n of [1,2,3,4])input.addOption(String(n),String(n));
         input.setValue(config.priority?.toString()??'').onChange(value=>{config.priority=value?Number(value):undefined;});
@@ -1120,7 +1977,7 @@ class SubscriptionsModal extends Modal {
   private renderYoutubeAccess(box: HTMLElement) {
     let state: YoutubeAccessView | undefined, draft = '', busy = false;
     const current = () => !this.closed && box.isConnected;
-    box.createEl('h3', { text: uiText("YouTube 稳定连接") });
+    new Setting(box).setName(uiText('YouTube 稳定连接')).setHeading();
     box.createEl('p', { text: uiText("可选配置一次官方 API 密钥，直接获取公开频道更新，减少网页登录验证的影响。未配置时继续使用 RSS 和公开主页。") });
     const help = box.createEl('a', { text: uiText("打开 Google 配置页面"), href: 'https://console.cloud.google.com/apis/library/youtube.googleapis.com' }); help.target = '_blank'; help.rel = 'noopener noreferrer';
     const message = box.createEl('p', { attr: { role: 'status', 'aria-label': uiText("YouTube官方接口状态") }, text: uiText("正在读取连接状态…") });
@@ -1162,7 +2019,7 @@ class AddSourceModal extends Modal {
     super(app); this.categories = structuredClone(categories);
   }
   onOpen() {
-    this.contentEl.createEl('h2', { text: uiText("添加来源") });
+    this.setTitle(uiText('添加来源'));
     this.contentEl.createEl('p', { text: uiText("选择平台，粘贴账号主页或订阅地址，验证成功后选择分类。") });
     let kind='auto'; let address = ''; let identified: ResolvedSource | null = null; let generation = 0; let name = ''; let categoryId = 'leisure'; let enabled = true; let busy = false;
     const status = this.contentEl.createEl('p', { attr: { role: 'status' } });
@@ -1214,7 +2071,7 @@ class AddSourceModal extends Modal {
 class CategoryNameModal extends Modal {
   constructor(app: App, private submit: (name: string) => void) { super(app); }
   onOpen() {
-    this.contentEl.createEl('h2', { text: uiText("新建分类") }); let name = '';
+    this.setTitle(uiText('新建分类')); let name = '';
     new Setting(this.contentEl).setName(uiText("分类名称")).addText(input => {
       input.inputEl.setAttribute('aria-label',uiText("分类名称")); input.setPlaceholder(uiText("例如 美食、娱乐、科技")).onChange(value => { name = value.trim(); });
     });
@@ -1232,7 +2089,7 @@ class CategoriesModal extends Modal {
     super(app); this.categories = structuredClone(categories);
   }
   onOpen() {
-    this.contentEl.createEl('h2', { text: uiText("管理分类") });
+    this.setTitle(uiText('管理分类'));
     this.contentEl.createEl('p', { text: uiText("可以创建和改名。删除自建分类前，请先把其中来源移到其他分类；正文和阅读进度保留。") });
     const rows = this.contentEl.createDiv(); const status = this.contentEl.createEl('p', { attr: { role: 'status' } });
     const draw = () => {
@@ -1270,121 +2127,327 @@ class ReadingFolderPicker extends SuggestModal<string>{
   renderSuggestion(path:string,el:HTMLElement){el.setText(path);}
   onChooseSuggestion(path:string){this.choose(path);}
 }
+function validateModelConnection(draft: ModelConnectionDraft): LlmConfig {
+  let endpointUrl: string;
+  try {
+    endpointUrl = apiBase(draft.guideUrl);
+  } catch {
+    throw new ChatCompletionError('config', uiText('请输入 HTTPS 地址或本机回环地址。'));
+  }
+  const model = draft.guideModel.trim();
+  if (!model || model.length > 240) throw new ChatCompletionError('config', uiText('请输入有效的模型 ID。'));
+  const apiKey = draft.guideKey.trim();
+  if (!apiKey && !(modelPresetFor(draft).allowEmptyKey && isLocalLoopbackBaseUrl(endpointUrl))) {
+    throw new ChatCompletionError('config', uiText('请填写 API 密钥。'));
+  }
+  if (apiKey.length > 8192 || /[\r\n\0]/.test(apiKey)) {
+    throw new ChatCompletionError('config', uiText('API 密钥格式无效。'));
+  }
+  if (apiKey && (endpointUrl.includes(apiKey) || endpointUrl.includes(encodeURIComponent(apiKey)))) {
+    throw new ChatCompletionError('config', uiText('请将密钥填在 API 密钥一栏。'));
+  }
+  return { endpointUrl, model, apiKey, protocol: draft.guideProtocol };
+}
+
 class WorkbenchSettings extends PluginSettingTab {
-  constructor(app: App, private plugin: SourceWorkbench) { super(app, plugin); }
+  constructor(app: App, private readonly plugin: SourceWorkbench) { super(app, plugin); }
+
   display() {
     this.renderInto(this.containerEl);
   }
-  renderInto(container:HTMLElement,selected?:SettingsSection) {
+
+  private renderModelSettings(container: HTMLElement, draft: Settings) {
+    const presetRow = new Setting(container).setName(uiText('服务商'));
+    const protocolRow = new Setting(container).setName(uiText('API 协议'));
+    const urlRow = new Setting(container).setName(uiText('API 地址'));
+    const modelRow = new Setting(container).setName(uiText('模型 ID')).setDesc(uiText('填写服务商提供的模型 ID。'));
+    const keyRow = new Setting(container).setName(uiText('API 密钥'));
+    const status = container.createEl('p', { cls: 'sw-muted sw-settings-status', attr: { role: 'status' } });
+    let revision = 0;
+    const clearStatus = () => {
+      revision++;
+      status.setText('');
+      status.removeClass('sw-gap');
+    };
+
+    const presetInput = new DropdownComponent(presetRow.controlEl);
+    for (const preset of MODEL_PRESETS) presetInput.addOption(preset.id, preset.id === 'custom' ? uiText('自定义') : preset.name);
+    presetInput.selectEl.setAttribute('aria-label', uiText('服务商'));
+    const protocolInput = new DropdownComponent(protocolRow.controlEl);
+    for (const [protocol, name] of Object.entries(MODEL_PROTOCOLS)) protocolInput.addOption(protocol, name);
+    protocolInput.selectEl.setAttribute('aria-label', uiText('API 协议'));
+    const urlInput = new TextComponent(urlRow.controlEl);
+    urlInput.inputEl.type = 'url';
+    urlInput.inputEl.setAttribute('aria-label', uiText('API 地址'));
+    const modelInput = new TextComponent(modelRow.controlEl);
+    modelInput.inputEl.setAttribute('aria-label', uiText('模型 ID'));
+    const keyInput = new TextComponent(keyRow.controlEl);
+    keyInput.inputEl.type = 'password';
+    keyInput.inputEl.autocomplete = 'off';
+    keyInput.inputEl.setAttribute('aria-label', uiText('API 密钥'));
+
+    const updateFields = () => {
+      const preset = modelPresetFor(draft);
+      presetInput.setValue(preset.id);
+      protocolInput.setValue(draft.guideProtocol);
+      urlInput.setValue(draft.guideUrl).setPlaceholder(preset.endpointUrl || 'https://');
+      modelInput.setValue(draft.guideModel).setPlaceholder(preset.modelPlaceholder);
+      keyInput.setValue(draft.guideKey);
+      keyRow.setDesc(preset.allowEmptyKey && isLocalLoopbackBaseUrl(draft.guideUrl)
+        ? uiText('本机 Ollama 可以留空。') : uiText('发送模型请求时使用此密钥。'));
+    };
+    presetInput.onChange(value => {
+      Object.assign(draft, applyModelPreset(draft, value as ModelPresetId));
+      updateFields();
+      clearStatus();
+    });
+    protocolInput.onChange(value => {
+      Object.assign(draft, applyModelPreset(draft, 'custom', value as LlmProtocol));
+      updateFields();
+      clearStatus();
+    });
+    urlInput.onChange(value => {
+      Object.assign(draft, updateModelEndpoint(draft, value));
+      keyInput.setValue(draft.guideKey);
+      keyRow.setDesc(modelPresetFor(draft).allowEmptyKey && isLocalLoopbackBaseUrl(value)
+        ? uiText('本机 Ollama 可以留空。') : uiText('发送模型请求时使用此密钥。'));
+      clearStatus();
+    });
+    modelInput.onChange(value => { draft.guideModel = value; clearStatus(); });
+    keyInput.onChange(value => { draft.guideKey = value; clearStatus(); });
+    updateFields();
+
+    new Setting(container).setDesc(uiText('用当前填写的值发一条短消息。测试可能消耗少量额度。'))
+      .addButton(button => button.setButtonText(uiText('测试连接')).onClick(async () => {
+        if (button.buttonEl.disabled) return;
+        const testedRevision = revision;
+        button.setDisabled(true);
+        status.setText(uiText('正在测试连接…'));
+        status.removeClass('sw-gap');
+        try {
+          const latency = await this.plugin.testModelDraft(draft);
+          if (testedRevision === revision) status.setText(uiText('连接成功，用时 {0} 毫秒。', latency));
+        } catch (error) {
+          if (testedRevision === revision) {
+            status.addClass('sw-gap');
+            status.setText(error instanceof ChatCompletionError ? error.message : uiText('连接测试失败，请检查模型配置。'));
+          }
+        } finally {
+          button.setDisabled(false);
+        }
+      }));
+  }
+
+  renderInto(container: HTMLElement, selected?: SettingsSection) {
     container.empty();
     container.addClass('sw-settings-content');
-    new Setting(container).setName(uiText("{0}设置", uiText(WORKBENCH_NAME))).setHeading();
-    container.createEl('p',{cls:'sw-muted',text:uiText("按用途展开设置。修改先保留为草稿，点击底部保存后生效；关闭窗口放弃本次未保存修改。")});
-    const group=(key:SettingsSection,name:string,description:string,open=false)=>{const section=container.createEl('details',{cls:'sw-settings-group'});section.open=selected?key===selected:open;section.dataset.section=key;section.createEl('summary',{text:name});section.createEl('p',{cls:'sw-muted',text:description});return section;};
-    const storage=group('storage',uiText("阅读目录与文件保存"),uiText("选择存储位置，保留正文、原件和阅读进度。"),true);
-    const connection=group('connection',uiText("订阅连接与自动同步"),uiText("连接本机材料服务；同步已采集内容不会调用模型。"),true);
-    const daily=group('daily',uiText("今日阅读与短导读"),uiText("可选功能。阅读预算只影响今日选读清单。"));
-    const history=group('history',uiText('拾遗设置'),uiText('设置每天补读的数量、题材和轮换方式。'));
-    const incoming=group('incoming',uiText('来讯设置'),uiText('配置来讯和今日选读里默认看到的订阅材料。'));
-    const exploration=group('exploration',uiText("兴趣与主动发现"),uiText("寻找关注范围之外的内容，检索与AI筛选按已有配置调用。"));
-    const projects=group('projects',uiText('见微设置'),uiText('自定义你想从项目中学习的内容。'));
-    const x=group('x',uiText("X账号与搜索"),uiText("使用自己的账号或已配置渠道；搜索与发现共用每日推荐上限。"));
-    const updates=group('updates',uiText("版本与更新"),uiText("社区版通过 Obsidian 的官方渠道更新。"));
-    const claudian=group('claudian',uiText("Claudian 接续"),uiText("Claudian 更新后，在这里重新验证接续接口。"));
-    const footer=container.createDiv({cls:'sw-settings-footer'});
-    const draft=structuredClone(this.plugin.settings);
-    let corpusLocation=draft.archiveDirectory||draft.directory;
-    new Setting(storage).setName(uiText("界面语言")).addDropdown(input=>input.addOption('system',uiText('跟随 Obsidian')).addOption('en','English').addOption('zh','简体中文').setValue(draft.interfaceLanguage).onChange(v=>{draft.interfaceLanguage=v as Settings['interfaceLanguage'];}));
-    const claudianStatus=claudian.createEl('p',{attr:{role:'status','aria-label':uiText("Claudian 验证结果")},text:this.plugin.claudianStatus});
-    new Setting(claudian).setName(uiText("验证当前 Claudian")).setDesc(uiText("检查会话、草稿保护和发送接口；通过后立即保存，无需点击底部保存配置。不会发送消息或调用模型。接口不兼容时显示具体原因。")).addButton(button=>button.setButtonText(uiText("验证 Claudian 接续")).onClick(async()=>{button.setDisabled(true);claudianStatus.setText(uiText("正在验证 Claudian 接续接口…"));try{const message=await this.plugin.verifyClaudian();claudianStatus.setText(message);new Notice(message);}catch(error){const message=friendlyError(error);claudianStatus.setText(uiText("验证未通过：{0}", message));new Notice(message);}finally{button.setDisabled(false);}}));
-    const limit=(parent:HTMLElement,name:string,description:string,value:number,min:number,max:number,change:(n:number)=>void)=>{
-      new Setting(parent).setName(name).setDesc(description).addText(input=>{
-        input.inputEl.type='number';input.inputEl.min=String(min);input.inputEl.max=String(max);input.inputEl.setAttribute('aria-label',name);
-        input.setValue(String(value)).onChange(raw=>change(raw.trim()?Number(raw):NaN));
+
+    const draft = structuredClone(this.plugin.settings);
+    const model = container.createDiv({ cls: 'sw-settings-section' });
+    new Setting(model).setName(uiText('AI 模型与连接')).setHeading();
+    const modelCard = model.createDiv({ cls: 'sw-settings-card' });
+    this.renderModelSettings(modelCard, draft);
+
+    const notes = container.createDiv({ cls: 'sw-settings-section' });
+    new Setting(notes).setName(uiText('知识沉淀与隔离池')).setHeading();
+    const notesCard = notes.createDiv({ cls: 'sw-settings-card' });
+    for (const [key, label, description] of [
+      ['readingsDirectory', '精读卡目录', '存放精读卡的 Vault 内目录。'],
+      ['wikiDirectory', '主题 Wiki 目录', '存放主题 Wiki 的 Vault 内目录。'],
+    ] as const) {
+      const name = uiText(label);
+      new Setting(notesCard).setName(name).setDesc(uiText(description)).addText(input => {
+        input.inputEl.setAttribute('aria-label', name);
+        input.setPlaceholder(settingsDefaults[key]).setValue(draft[key]).onChange(value => { draft[key] = value; });
+      });
+    }
+    const issue = this.plugin.configurationIssue
+      ? notesCard.createEl('p', { text: this.plugin.configurationIssue, cls: 'sw-gap', attr: { role: 'status' } }) : null;
+    const pool = new Setting(notesCard).setName(uiText('文章存放位置'));
+
+    const reading = container.createDiv({ cls: 'sw-settings-section' });
+    new Setting(reading).setName(uiText('订阅、阅读与探索')).setHeading();
+    const readingCard = reading.createDiv({ cls: 'sw-settings-card' });
+    new Setting(readingCard).setName(uiText('自动同步订阅'))
+      .addToggle(toggle => toggle.setValue(draft.autoSync).onChange(value => { draft.autoSync = value; }));
+    const numberSetting = (label: string, description: string, key: 'syncIntervalMinutes' | 'discoveryTopN', min: number, max: number) => {
+      const name = uiText(label);
+      new Setting(readingCard).setName(name).setDesc(uiText(description)).addText(input => {
+        input.inputEl.type = 'number';
+        input.inputEl.min = String(min);
+        input.inputEl.max = String(max);
+        input.inputEl.setAttribute('aria-label', name);
+        input.setValue(String(draft[key])).onChange(value => { draft[key] = value.trim() ? Number(value) : NaN; });
       });
     };
-    limit(history,uiText('历史精选每日上限'),uiText('1–12 项，默认 2 项。从次日清单开始按新配置选取。'),draft.historyMaxItems,1,maxHistoryItems,n=>{draft.historyMaxItems=n;});
-    limit(history,uiText('拾遗回看天数'),uiText('填写 0 时查看全部历史。'),draft.historyPreferences.lookback,0,3650,n=>{draft.historyPreferences.lookback=n;});
-    new Setting(history).setName(uiText('拾遗顺序')).addDropdown(input=>input.addOption('balanced',uiText('兼顾价值与轮换')).addOption('oldest',uiText('优先更早')).addOption('recent',uiText('优先较近')).setValue(draft.historyPreferences.order).onChange(raw=>{draft.historyPreferences.order=raw as Settings['historyPreferences']['order'];}));
-    new Setting(history).setName(uiText('纳入稍后读')).addToggle(input=>input.setValue(draft.historyPreferences.includeLater).onChange(value=>{draft.historyPreferences.includeLater=value;}));
-    new Setting(incoming).setName(uiText('来讯排序')).addDropdown(input=>input.addOption('sources',uiText('按来源分组')).addOption('newest',uiText('按发布时间倒序')).setValue(draft.updatesPreferences.order).onChange(raw=>{draft.updatesPreferences.order=raw as Settings['updatesPreferences']['order'];}));
-    limit(incoming,uiText('每组先展示几条'),uiText('用于按来源分组，展开可以查看其余更新。'),draft.updatesPreferences.preview,1,20,n=>{draft.updatesPreferences.preview=n;});
-    for(const [section,prefs] of [[history,draft.historyPreferences],[incoming,draft.updatesPreferences]] as const){
-      for(const [key,label] of [['include','匹配关键词'],['exclude','排除关键词']] as const)
-        new Setting(section).setName(uiText(label)).setDesc(uiText('用逗号或换行分隔，在标题和已有正文中匹配。')).addTextArea(input=>{
-          input.inputEl.maxLength=600;input.inputEl.setAttribute('aria-label',uiText(label));input.setValue(prefs[key]).onChange(value=>{prefs[key]=value;});
-        });
-      const choices=section.createEl('details');
-      choices.createEl('summary',{text:uiText('限定题材')});
-      choices.createEl('p',{text:uiText('全部关闭时显示所有题材。'),cls:'sw-muted'});
-      for(const topic of topics)new Setting(choices).setName(uiText(topicLabels[topic])).addToggle(input=>input.setValue(prefs.topics.includes(topic)).onChange(on=>{prefs.topics=on?[...prefs.topics,topic]:prefs.topics.filter(id=>id!==topic);}));
+    numberSetting('同步间隔（分钟）', '范围为 1 至 60 分钟。', 'syncIntervalMinutes', 1, 60);
+    new Setting(readingCard).setName(uiText('界面语言')).addDropdown(input => {
+      input.addOption('system', uiText('跟随 Obsidian')).addOption('en', 'English').addOption('zh', '简体中文')
+        .setValue(draft.interfaceLanguage)
+        .onChange(value => { draft.interfaceLanguage = value as Settings['interfaceLanguage']; });
+    });
+    const discovery = new Setting(readingCard).setName(uiText('跨界发现兴趣')).setDesc(uiText('用于推荐文章和开源项目。'));
+    discovery.addTextArea(input => {
+      input.inputEl.maxLength = 1000;
+      input.inputEl.setAttribute('aria-label', uiText('跨界发现兴趣'));
+      input.setValue(draft.discoveryInterests).onChange(value => { draft.discoveryInterests = value; });
+    });
+    numberSetting('每次跨界精选条数', '每次最多选 3 至 20 条。', 'discoveryTopN', 3, 20);
+    new Setting(readingCard).setName(uiText('跨界发现自定义来源')).setDesc(uiText('每行填一个 RSS 或 Atom 链接。留空时使用内置来源。'))
+      .addTextArea(input => {
+        input.inputEl.maxLength = 8192;
+        input.inputEl.setAttribute('aria-label', uiText('跨界发现自定义来源'));
+        input.setValue(draft.discoveryFeeds).onChange(value => { draft.discoveryFeeds = value; });
+      });
+    new Setting(readingCard).setName(uiText('DeepSeek 联网搜索')).setDesc(uiText('为跨界发现补充网页候选。需要配置 DeepSeek 官方 API，可能产生额外费用。'))
+      .addToggle(toggle => toggle.setValue(draft.discoveryWebSearch).onChange(value => { draft.discoveryWebSearch = value; }));
+    let githubTokenTouched = false;
+    const github = new Setting(readingCard).setName(uiText('GitHub 访问令牌')).setDesc(uiText('可选。用于提高 GitHub API 额度，重启 Obsidian 后需重新填写。'));
+    github.addText(input => {
+      input.inputEl.type = 'password';
+      input.inputEl.autocomplete = 'off';
+      input.inputEl.setAttribute('aria-label', uiText('GitHub 访问令牌'));
+      input.setValue(draft.githubToken).onChange(value => {
+        githubTokenTouched = true;
+        draft.githubToken = value.trim();
+      });
+    });
+
+    const advanced = container.createEl('details', { cls: 'sw-settings-group' });
+    const advancedSummary = advanced.createEl('summary', { cls: 'sw-settings-group-summary' });
+    advancedSummary.createSpan({ cls: 'sw-settings-group-title', text: uiText('高级 · 外部伴侣服务与迁移') });
+    advancedSummary.createSpan({ cls: 'sw-settings-group-hint', text: uiText('自建采集服务、库外语料库与旧版接续') });
+    const advancedBody = advanced.createDiv({ cls: 'sw-settings-group-body' });
+
+    const companionSub = advancedBody.createDiv({ cls: 'sw-settings-subsection' });
+    new Setting(companionSub).setName(uiText('外部伴侣服务')).setHeading();
+    new Setting(companionSub).setName(uiText('连接自建采集服务')).setDesc(uiText('如已有采集服务，可在此连接。'))
+      .addToggle(toggle => toggle.setValue(draft.companionEnabled).onChange(value => { draft.companionEnabled = value; }));
+    for (const [key, label] of [['serviceUrl', '采集服务地址'], ['serviceToken', '采集服务令牌']] as const) {
+      const name = uiText(label);
+      new Setting(companionSub).setName(name).addText(input => {
+        input.inputEl.setAttribute('aria-label', name);
+        if (key === 'serviceToken') {
+          input.inputEl.type = 'password';
+          input.inputEl.autocomplete = 'off';
+        }
+        input.setValue(draft[key]).onChange(value => { draft[key] = value; });
+      });
     }
-    new Setting(updates).setName(uiText("当前版本 v{0}", this.plugin.manifest.version)).setDesc(uiText("请在 Obsidian 的第三方插件页面检查和安装更新。"));
-    const issueRow=this.plugin.configurationIssue?storage.createEl('p',{text:this.plugin.configurationIssue,cls:'sw-gap'}):null;
-    const pathRow=new Setting(storage).setName(uiText('语料库路径')).setDesc(uiText('使用 Vault 内的相对路径，或库外专用文件夹的绝对路径。'));
-    new Setting(storage).setName(uiText('知识库路径')).setDesc(uiText('填入 Vault 内或库外的专用文件夹。留空时沿用旧 08_LLM Wiki 接续协议。')).addText(input=>{
-      input.inputEl.setAttribute('aria-label',uiText('知识库路径'));
-      input.setPlaceholder('Guanlan Wiki').setValue(draft.wikiLocation).onChange(value=>{draft.wikiLocation=value;showPreview();});
-    });
-
-    const preview=storage.createDiv({cls:'sw-muted'});preview.setAttribute('aria-label',uiText("存储位置预览"));
-    const showPreview=()=>{
-      preview.empty();try{
-        const {directory,archiveDirectory}=this.plugin.corpusLocation(corpusLocation,draft.directory);
-        const dir=storageRoot(directory,this.app.vault.configDir);
-        const destination=archiveDirectory?path.join(archiveDirectory,dir):this.app.vault.getName()+' / '+dir;
-        preview.createEl('p',{text:uiText('材料保存到 {0}',destination)});
-        preview.createEl('p',{text:uiText('新知识产物保存到 {0}',draft.wikiLocation.trim()||'08_LLM Wiki')});
-      }catch(error){preview.createEl('p',{cls:'sw-gap',text:friendlyError(error)});}
-    };
-    pathRow.addText(input=>{input.setValue(corpusLocation);input.inputEl.setAttribute('aria-label',uiText('语料库路径'));input.onChange(value=>{corpusLocation=value;showPreview();});pathRow.addButton(button=>button.setButtonText(uiText("选择已有文件夹")).onClick(()=>new ReadingFolderPicker(this.app,this.plugin.readingDirectories,folder=>{corpusLocation=folder;input.setValue(folder);showPreview();}).open()));});
-    if(this.plugin.canCopyCorpus)new Setting(storage).setName(uiText('复制当前语料库到库外')).setDesc(uiText('把上方路径填成库外绝对路径。复制并校验后切换，旧库保留供回退。')).addButton(button=>button.setButtonText(uiText('复制并切换')).onClick(async()=>{
+    new Setting(companionSub).addButton(button => button.setButtonText(uiText('检查采集服务')).onClick(async () => {
       button.setDisabled(true);
-      try{const copy=await this.plugin.migrateVaultCorpus(corpusLocation);new Notice(uiText('已校验并复制 {0} 个文件，现已切换语料库。',copy.files));this.renderInto(container,'storage');}
-      catch(error){new Notice(friendlyError(error));}finally{button.setDisabled(false);}
+      try {
+        await this.plugin.service('/v1/status', undefined, parseSettings(draft));
+        new Notice(uiText('采集服务已连接。'));
+      } catch (error) {
+        new Notice(settingsError(error, uiText));
+      } finally {
+        button.setDisabled(false);
+      }
     }));
-    showPreview();
-    type TextKey = { [K in keyof Settings]: Settings[K] extends string ? string extends Settings[K] ? K : never : never }[keyof Settings];
-    const fields: [TextKey,string,string][] = [['serviceUrl',uiText("材料服务地址"),uiText("使用当前运行实例的地址。")],['serviceToken',uiText("材料服务令牌"),uiText("保存在本机，按实际服务数据目录取得。")],['guideUrl',uiText("轻处理模型 API 基础地址"),uiText("用于每日精选与短导读的 DeepSeek Flash 或兼容接口基础地址。")],['guideModel',uiText("轻处理模型名称"),uiText("按提供方控制台填实际模型名。每批最多12篇、每篇前2400字符。")],['guideKey',uiText("轻处理模型 API Key"),uiText("点击生成 AI 精选时发送候选摘选；仅用在所配置提供方。密钥保存在本仓库插件配置中，若同步配置目录，密钥也会随之同步。")]];
-    for (const [key,name,description] of fields) new Setting(key.startsWith('service')?connection:daily).setName(name).setDesc(description).addText(input => {
-      input.setValue(draft[key]);input.inputEl.setAttribute('aria-label',name); if (/Token|Key/.test(key)) input.inputEl.type = 'password';
-      input.onChange(value=>{draft[key]=value;});
-    });
+    if (draft.autoDailyAi) {
+      new Setting(companionSub).setName(uiText('同步后自动生成 AI 导读'))
+        .addToggle(toggle => toggle.setValue(draft.autoDailyAi).onChange(value => { draft.autoDailyAi = value; }));
+    }
+    if (draft.autoExplore) {
+      new Setting(companionSub).setName(uiText('每日自动发现'))
+        .addToggle(toggle => toggle.setValue(draft.autoExplore).onChange(value => { draft.autoExplore = value; }));
+    }
 
-    new Setting(connection).setName(uiText("自动同步订阅")).setDesc(uiText("打开 Obsidian、打开工作台和定时检查时同步新材料；后台同步不调用 AI。")).addToggle(input => { input.toggleEl.setAttribute('aria-label', uiText("自动同步订阅")); input.setValue(draft.autoSync).onChange(value => { draft.autoSync = value; }); });
-    new Setting(connection).setName(uiText("自动同步间隔")).setDesc(uiText("1～60分钟，默认5分钟；来源抓取间隔在订阅中设置。")).addText(input => { input.inputEl.type='number'; input.inputEl.setAttribute('aria-label',uiText("自动同步间隔")); input.setValue(String(draft.syncIntervalMinutes)).onChange(value=>{draft.syncIntervalMinutes=value.trim()?Number(value):NaN;}); });
-    for (const [key, name, description] of [['dailyBudget', uiText("每日正文阅读预算"), uiText("5～180分钟；视频观看时间未知，另列更新。")], ['dailyMaxItems', uiText("每日主要材料上限"), uiText("1～5项；默认3项，没有合适正文时少选。")], ['dailyAiLimit', uiText("每日 AI 批次上限"), uiText("1～5批；默认1批。失败和结果未知也计入；已有结果复用不计新增调用。")]] as const) new Setting(daily).setName(name).setDesc(description).addText(input => {
-      input.inputEl.type = 'number'; input.inputEl.setAttribute('aria-label', name); input.setValue(String(draft[key])).onChange(value => { draft[key] = value.trim() ? Number(value) : NaN; });
-    });
-    new Setting(daily).setName(uiText("学习目标与起点")).setDesc(uiText("用于 AI 阅读价值评分；可以修改，旧导读仍保留但不沿用旧目标评分。")).addTextArea(input => { input.inputEl.setAttribute('aria-label', uiText("学习目标与起点")); input.inputEl.maxLength = 2000; input.setValue(draft.learningGoals).onChange(value => { draft.learningGoals = value; }); });
-    new Setting(daily).setName(uiText("同步后自动生成 AI 精选")).setDesc(uiText("默认关闭。开启且配置轻处理模型后，每次同步按每日上限处理；相同批次复用，失败或结果未知不会重发。")).addToggle(input => { input.toggleEl.setAttribute('aria-label', uiText("同步后自动生成 AI 精选")); input.setValue(draft.autoDailyAi).onChange(value => { draft.autoDailyAi = value; }); });
+    const storageSub = advancedBody.createDiv({ cls: 'sw-settings-subsection' });
+    new Setting(storageSub).setName(uiText('阅读库存储')).setHeading();
+    const initialLocation = draft.archiveDirectory || (draft.usePluginPool ? '' : draft.directory);
+    let corpusLocation = initialLocation;
+    const resolveCorpus = () => corpusLocation.trim() === initialLocation
+      ? { directory: draft.directory, archiveDirectory: draft.archiveDirectory }
+      : !corpusLocation.trim() && draft.usePluginPool
+        ? { directory: draft.directory, archiveDirectory: '' }
+        : this.plugin.corpusLocation(corpusLocation, draft.directory);
+    const updatePoolStatus = () => {
+      try {
+        const { directory, archiveDirectory } = resolveCorpus();
+        const poolPath = path.posix.join(this.app.vault.configDir, 'plugins', VIEW, 'pool');
+        pool.setDesc(archiveDirectory
+          ? uiText('外部阅读库 · {0}', path.join(archiveDirectory, directory))
+          : draft.usePluginPool ? uiText('插件隔离池 · {0}', poolPath) : uiText('Vault 内阅读库 · {0}', directory));
+      } catch (error) {
+        pool.setDesc(friendlyError(error));
+      }
+    };
+    new Setting(storageSub).setName(uiText('使用插件隔离池'))
+      .addToggle(toggle => toggle.setValue(draft.usePluginPool).onChange(value => { draft.usePluginPool = value; updatePoolStatus(); }));
+    const corpus = new Setting(storageSub).setName(uiText('阅读库路径')).setDesc(uiText('可用 Vault 内的相对路径，或独立阅读库的绝对路径。'));
+    const corpusInput = new TextComponent(corpus.controlEl);
+    corpusInput.inputEl.setAttribute('aria-label', uiText('阅读库路径'));
+    corpusInput.setValue(corpusLocation).setPlaceholder(draft.directory).onChange(value => { corpusLocation = value; updatePoolStatus(); });
+    corpus.addButton(button => button.setButtonText(uiText('选择已有文件夹')).onClick(() => {
+      new ReadingFolderPicker(this.app, this.plugin.readingDirectories, folder => {
+        corpusLocation = folder;
+        corpusInput.setValue(folder);
+        updatePoolStatus();
+      }).open();
+    }));
+    if (this.plugin.canCopyCorpus) {
+      new Setting(storageSub).setName(uiText('复制当前语料库到库外')).setDesc(uiText('填好库外绝对路径后，复制并校验，再切换到新位置。'))
+        .addButton(button => button.setButtonText(uiText('复制并切换')).onClick(async () => {
+          button.setDisabled(true);
+          try {
+            const copy = await this.plugin.migrateVaultCorpus(corpusLocation);
+            new Notice(uiText('已校验并复制 {0} 个文件，现已切换语料库。', copy.files));
+            this.renderInto(container, 'storage');
+          } catch (error) {
+            new Notice(friendlyError(error));
+          } finally {
+            button.setDisabled(false);
+          }
+        }));
+    }
+    updatePoolStatus();
 
-    new Setting(exploration).setName(uiText('每日自动远眺')).setDesc(uiText('Obsidian 运行时查当天，缺额用公开来源补齐。')).addToggle(input=>input.setValue(draft.autoExplore).onChange(value=>{draft.autoExplore=value;}));
-    new Setting(projects).setName(uiText('自动生成见微报告')).setDesc(uiText('Obsidian 运行时每天生成一份。模型调用由你的接口计费。')).addToggle(input=>input.setValue(draft.projectAuto).onChange(value=>{draft.projectAuto=value;}));
-    new Setting(projects).setName(uiText('想看哪些项目')).setDesc(uiText('可填写你要学习的主题、应用场景和作品类型。')).addTextArea(input=>{
-      input.inputEl.maxLength=1400;input.inputEl.setAttribute('aria-label',uiText('想看哪些项目'));input.setValue(draft.projectInterests).onChange(value=>{draft.projectInterests=value;});
-    });
-    new Setting(exploration).setName(uiText("远眺每日条数")).setDesc(uiText("可填 11–30 条，默认 12 条。当天已开始的批次沿用原目标，修改次日生效。")).addText(input=>{
-      input.inputEl.type='number'; input.inputEl.min=String(minDiscoveryTarget); input.inputEl.max=String(maxDiscoveryTarget);
-      input.inputEl.setAttribute('aria-label',uiText("远眺每日条数"));
-      input.setValue(String(draft.explorationMaxItems)).onChange(value=>{draft.explorationMaxItems=value.trim()?Number(value):NaN;});
-    });
-    for(const topic of discoveryTopics)new Setting(exploration).setName(uiText(topic.name)).setDesc(uiText("纳入远眺。")).addToggle(input=>{input.toggleEl.setAttribute('aria-label',uiText("发现板块：{0}", uiText(topic.name)));input.setValue(draft.discoveryTopics.includes(topic.id)).onChange(value=>{const next=value?[...draft.discoveryTopics.filter(id=>id!==topic.id),topic.id]:draft.discoveryTopics.filter(id=>id!==topic.id);if(!next.some(id=>id!=='industry')){new Notice(uiText("请至少保留一个行业动态以外的主题。"));input.setValue(true);return;}draft.discoveryTopics=next;});});
-    new Setting(exploration).setName(uiText("探索检索渠道")).setDesc(uiText("DeepSeek原生联网复用上方模型Key，无需另买搜索服务，会产生模型用量；公开检索以技术社区为主；Tavily需要搜索Key。")).addDropdown(input => { input.selectEl.setAttribute('aria-label',uiText("探索检索渠道")); input.addOption('deepseek-web',uiText("DeepSeek原生联网")).addOption('public',uiText("免Key技术社区检索")).addOption('tavily',uiText("Tavily网页检索")).setValue(draft.searchProvider).onChange(value=>{draft.searchProvider=value as Settings['searchProvider'];}); });
-    new Setting(exploration).setName(uiText("搜索 API Key")).setDesc(uiText("仅Tavily需要；本地保存，发送到该检索提供方。")).addText(input=>{input.inputEl.type='password';input.inputEl.setAttribute('aria-label',uiText("搜索 API Key"));input.setValue(draft.searchKey).onChange(value=>{draft.searchKey=value;});});
-    new Setting(exploration).setName(uiText("探索关键词")).setDesc(uiText("1～2行补充偏好；开启板块中的任一方向即可相关，不要求所有关键词同时命中。原生联网适合跨板块发现，公开技术社区覆盖较窄。")).addTextArea(input=>{input.inputEl.setAttribute('aria-label',uiText("探索关键词"));input.inputEl.maxLength=500;input.setValue(draft.searchQueries===settingsDefaults.searchQueries?uiText(settingsDefaults.searchQueries):draft.searchQueries).onChange(value=>{draft.searchQueries=value;});});
-    new Setting(exploration).setName(uiText("探索兴趣与内容偏好")).setDesc(uiText("关注哪些方向、希望看什么形式的内容；与每日正文阅读的学习起点分别保存。")).addTextArea(input=>{input.inputEl.setAttribute('aria-label',uiText("探索兴趣与内容偏好"));input.inputEl.maxLength=2000;input.setValue(draft.explorationGoals===settingsDefaults.explorationGoals?uiText(settingsDefaults.explorationGoals):draft.explorationGoals).onChange(value=>{draft.explorationGoals=value;});});
+    if (this.plugin.hasClaudian) {
+      const claudianSub = advancedBody.createDiv({ cls: 'sw-settings-subsection' });
+      new Setting(claudianSub).setName(uiText('Claudian 接续')).setHeading();
+      new Setting(claudianSub).setName(uiText('旧版知识库路径')).setDesc(uiText('供 Claudian 的旧版 Wiki 接续使用。'))
+        .addText(input => input.setValue(draft.wikiLocation).onChange(value => { draft.wikiLocation = value; }));
+      const verification = new Setting(claudianSub).setName(uiText('Claudian 连接')).setDesc(this.plugin.claudianStatus);
+      verification.addButton(button => button.setButtonText(uiText('验证接续接口')).onClick(async () => {
+        button.setDisabled(true);
+        try {
+          verification.setDesc(await this.plugin.verifyClaudian());
+        } catch (error) {
+          verification.setDesc(friendlyError(error));
+        } finally {
+          button.setDisabled(false);
+        }
+      }));
+    }
 
-    new Setting(x).setName(uiText("X 搜索方式")).setDesc(uiText("X 的候选与其他网站一起排名。")).addDropdown(input=>input.addOption('mixed',uiText("按远眺主题")).addOption('x',uiText("按自定义兴趣组")).setValue(draft.recommendationMode).onChange(v=>{draft.recommendationMode=v as Settings['recommendationMode'];}));
-    new Setting(x).setName(uiText("X 兴趣组")).setDesc(uiText("每行填写 名称 | 条数 | 板块 | 关键词或 @作者。可设 1–3 组。")).addTextArea(input=>input.setValue(draft.xProfile).onChange(v=>{draft.xProfile=v;}));
-    new Setting(x).setName(uiText("允许更多组内候选参与排序")).addToggle(input=>input.setValue(draft.xFill).onChange(v=>{draft.xFill=v;}));
-    new Setting(x).setName(uiText("加入X热门搜索")).setDesc(uiText("按开启板块搜索近七天Top帖子，每日最多三个首页。免费接法使用你自己的X账号，与其他渠道共用每日推荐上限。")).addToggle(input=>{input.toggleEl.setAttribute('aria-label',uiText("加入X热门搜索"));input.setValue(draft.xEnabled).onChange(value=>{draft.xEnabled=value;});});
-    new Setting(x).setName(uiText("X接入方式")).setDesc(uiText("默认免费账号接入；SocialData保留为可选付费渠道，不会自动切换或代充值。AI筛选仍使用已有模型连接。")).addDropdown(input=>{input.selectEl.setAttribute('aria-label',uiText("X接入方式"));input.addOption('free',uiText("免费 · 自己的X账号")).addOption('socialdata',uiText("SocialData · 付费")).setValue(draft.xProvider).onChange(value=>{draft.xProvider=value as Settings['xProvider'];});});
-    new Setting(x).setName(uiText("免费X账号连接")).setDesc(uiText("打开专用登录窗口，完成登录后只在本机保存X登录状态。登录失效时可再次连接，不用在聊天里发送凭据。")).addButton(button=>button.setButtonText(uiText("连接X账号")).onClick(async()=>{button.setDisabled(true);try{await this.plugin.service('/v1/exploration/x/free/login',{},parseSettings(draft));new Notice(uiText("请在专用X窗口完成登录，随后点击检查X连接"));}catch(error){new Notice(friendlyError(error));}finally{button.setDisabled(false);}}));
-    new Setting(x).setName('SocialData API Key').setDesc(uiText("仅选择付费渠道时使用。当前因最低充值门槛暂缓；免费接法不需要此Key，也不调用此接口。")).addText(input=>{input.inputEl.type='password';input.inputEl.setAttribute('aria-label','SocialData API Key');input.setValue(draft.socialDataKey).onChange(value=>{draft.socialDataKey=value;});});
-    new Setting(x).setName(uiText("X连接与用量")).setDesc(uiText("免费渠道查看本日搜索与缓存状态。选择SocialData时查看$0.50月度调用阈值；实际最低充值额度以支付页为准。")).addButton(button=>button.setButtonText(uiText("检查X连接")).onClick(async()=>{button.setDisabled(true);try{new Notice(await this.plugin.refreshXStatus(parseSettings(draft)));}catch(error){new Notice(friendlyError(error));}finally{button.setDisabled(false);}}));
-    const errorRow=footer.createEl('p',{cls:'sw-gap'});errorRow.setAttribute('aria-label',uiText("配置保存结果"));
-    new Setting(footer).setName(uiText("保存配置")).setDesc(uiText("修改后点击保存；正在处理的材料继续保存到发起操作时的目录。")).addButton(button=>button.setButtonText(uiText("保存配置")).setCta().onClick(async()=>{button.setDisabled(true);try{await this.plugin.applySettings({...draft,...this.plugin.corpusLocation(corpusLocation,draft.directory)});errorRow.setText(uiText("配置已保存"));issueRow?.remove();showPreview();new Notice(uiText("配置已保存"));}catch(error){const message=settingsError(error, uiText);errorRow.setText(message);new Notice(message);}finally{button.setDisabled(false);}}));
-    new Setting(connection).setName(uiText("检查服务连接")).addButton(button => button.setButtonText(uiText("检查连接")).onClick(async () => {button.setDisabled(true); try { const status = await this.plugin.service('/v1/status',undefined,parseSettings(draft)) as { subscriptions?: string }; new Notice(uiText("本地材料服务连接成功；{0}", status.subscriptions === 'configured' ? uiText("订阅已配置，实际结果见来源订阅") : uiText("更新收集器尚未配置"))); } catch(error) { new Notice(error instanceof Error ? error.message : uiText("连接失败")); } finally{button.setDisabled(false);} }));
+    const footer = container.createDiv({ cls: 'sw-settings-footer' });
+    const result = footer.createEl('p', { cls: 'sw-settings-status', attr: { role: 'status' } });
+    new Setting(footer).setDesc(uiText('关闭窗口会放弃未保存的修改。'))
+      .addButton(button => button.setButtonText(uiText('保存配置')).setCta().onClick(async () => {
+        button.setDisabled(true);
+        try {
+          await this.plugin.applySettings({ ...draft, ...resolveCorpus() }, undefined, { githubTokenTouched });
+          githubTokenTouched = false;
+          draft.githubToken = this.plugin.settings.githubToken;
+          issue?.remove();
+          result.removeClass('sw-gap');
+          result.setText(uiText('配置已保存'));
+        } catch (error) {
+          result.addClass('sw-gap');
+          result.setText(settingsError(error, uiText));
+        } finally {
+          button.setDisabled(false);
+        }
+      }));
+
+    if (selected) {
+      const target = selected === 'storage' ? notes : selected === 'daily' ? model
+        : selected === 'claudian' || selected === 'x' ? advanced
+        : selected === 'projects' ? github.settingEl : selected === 'exploration' ? discovery.settingEl : reading;
+      if (target === advanced) advanced.open = true;
+      container.ownerDocument.defaultView?.requestAnimationFrame(() => target.scrollIntoView({ block: 'start' }));
+    }
   }
 }

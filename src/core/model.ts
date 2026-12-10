@@ -11,6 +11,7 @@ export const webUrl = z.string().max(4096).refine(value => {
 }, '需要没有用户名及密码的 HTTP/HTTPS 链接');
 const materialBase = z.object({
   title: z.string().trim().min(1).max(240),
+  author: z.string().trim().min(1).max(200).optional(),
   source: z.string().trim().min(1).max(160),
   sourceId: z.string().regex(/^(WX|YT|BL|RSS)-(\d{3}|[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12})$/).optional(),
   categoryId: categoryIdSchema.optional(),
@@ -107,9 +108,13 @@ export function canonicalIdentity(value: string): string {
   for (const key of [...url.searchParams.keys()]) if (/^(utm_|scene$|from$|isappinstalled$)/i.test(key)) url.searchParams.delete(key);
   url.searchParams.sort(); return url.toString();
 }
-export function readingRoot(value: string): string {
+export function vaultRelativePath(value: string): string {
   const path = value.trim().replace(/[\u00a0\u202f]/g,' ').normalize('NFC').replace(/\\/g, '/').replace(/\/+$/, '');
-  if (!path || path.startsWith('/') || /^[a-z][：:]/i.test(path) || /[:\x00-\x1f]/.test(path) || path.split('/').some(part => !part || part!==part.trim() || part.startsWith('.') || /[<>"|?*]/.test(part) || /[. ]$/.test(part) || /^(con|prn|aux|nul|com[1-9]|lpt[1-9])(\.|$)/i.test(part))) throw new Error('阅读目录必须是 Vault 内的普通相对目录');
+  if (!path || path.startsWith('/') || /^[a-z][：:]/i.test(path) || /[:\x00-\x1f]/.test(path) || path.split('/').some(part => !part || part!==part.trim() || part.startsWith('.') || /[<>"|?*]/.test(part) || /[. ]$/.test(part) || /^(con|prn|aux|nul|com[1-9¹²³]|lpt[1-9¹²³])(\.|$)/i.test(part))) throw new Error('阅读目录必须是 Vault 内的普通相对目录');
+  return path;
+}
+export function readingRoot(value: string): string {
+  const path = vaultRelativePath(value);
   if (/^(01_帆OS|02_Inbox|07_Claudian Settings|08_LLM Wiki)(\/|$)/i.test(path) || /Rocker|摇杆/i.test(path)) throw new Error('请选择独立阅读目录，例如 09_信息源');
   return path;
 }

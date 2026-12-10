@@ -1,6 +1,47 @@
-# 当前实现架构
+# 潮池（Tidepool）v1.0.0 系统架构
 
-## 0.23 的桌面语料存储
+## v1.0.0 纯插件零后台与隔离池架构（默认）
+
+从 **v1.0.0** 开始，潮池默认以**纯 Obsidian 插件零后台模式**运行，实现「**信息池（流）与知识库（存）物理隔离**」：
+
+- **插件隔离信息池（Pool）**：新用户默认将订阅原文、网页剪藏与阅读状态存储在 `<vault.configDir>/plugins/source-workbench/pool/`（`src/core/pool-storage.ts` + `src/plugin/pool-store.ts`），采用 Schema v2 轻量索引 + `_工作台/bodies/` 分片懒加载，避免原始文章污染 Obsidian 笔记目录树。0.24.0 老用户可零搬运继续沿用既有外置 `DiskArchive` 或原目录。
+- **内置直连解析与 Web Worker 隔离**：订阅与网页剪藏直接在插件侧完成（`src/core/direct-fetch.ts`、`src/core/direct-xml.ts`、`src/core/direct-html.ts`、`src/core/direct-feed.ts`、`src/core/direct-clipper.ts`、`src/core/full-text.ts`），统一采用 `fast-xml-parser`（>1 MB 自动切入内嵌隔离 Web Worker）+ `htmlparser2` + Turndown 浏览器入口，插件产物零 Domino / 零 LinkeDOM，并满足 `eslint-plugin-obsidianmd --max-warnings 0`。
+- **静态安全沉浸阅读器与多协议 AI**：`src/core/safe-markdown.ts` 零 `innerHTML` 渲染正文与 GFM 表格（不自动加载远程追踪图）；`src/core/annotations.ts` 提供 W3C `TextQuoteSelector` 三色划词高亮与边注；`src/core/youtube-subtitles.ts` + `src/plugin/yt-dlp-bridge.ts` 提供三级字幕联动；`src/core/reader-chat.ts` + `src/core/model-presets.ts` 原生支持 `openai-chat` / `anthropic-messages` / `gemini-content` 与 8 家模型预设。
+- **5% 沉淀入库与原子保护**：`src/core/reading-card.ts`、`src/core/wiki-fusion.ts` 与 `src/core/vault-notes.ts` 仅向用户授权目录（默认 `Guanlan/Readings` 与 `Guanlan/Wiki`）写入干净原生 Markdown + YAML 溯源，严格执行原子 CAS 比较写入保护，防止覆盖用户手工修改；所有付费模型调用均具备持久化尝试锁与待保存恢复，结果未知（超时）绝不自动重发。
+- **跨界发现 & GitHub 源码拆解 2.0**：`src/core/discovery-v2.ts` 与 `src/core/github-teardown.ts` 运行在隔离信息池中，GitHub 拆解基于固定 Commit 的真实目录树、README 与依赖清单；GitHub PAT 仅驻留会话内存不写入 `data.json`。
+
+```mermaid
+flowchart LR
+    S[直连订阅 RSS / YouTube / 播客 / 公众号RSS] --> P[插件隔离信息池 Pool]
+    C[单篇网页剪藏 / 本地 MD·SRT·VTT] --> P
+    D[跨界发现 / GitHub 源码拆解 2.0] --> P
+    OPT[可选 · 自建伴侣采集服务] -. 按需开启 .-> P
+    P --> R[静态安全沉浸阅读器 + 划词批注 + 多协议 AI 伴读]
+    R --> K{值得沉淀的 5%?}
+    K -->|精读卡 / 主题 Wiki| V[Obsidian Vault 原生 Markdown + YAML 溯源]
+    K -->|开放协作| E[Claudian 一键接续 / 复制上下文给任意 Agent]
+```
+
+| v1.0.0 核心模块 | 职责与边界 |
+| --- | --- |
+| `src/core/pool-storage.ts` / `src/plugin/pool-store.ts` | 插件隔离池 Schema v2 轻量索引、分片正文懒加载与原子 CAS 存储 |
+| `src/core/direct-fetch.ts` / `src/plugin/obsidian-http.ts` | 公网 URL 校验、逐跳重定向检查、体积与超时护栏 |
+| `src/core/direct-xml.ts` / `src/core/direct-html.ts` / `src/core/direct-feed.ts` | `fast-xml-parser`（>1 MB 内嵌 Web Worker）+ `htmlparser2` 多平台解析 |
+| `src/core/direct-clipper.ts` / `src/core/full-text.ts` / `src/core/direct-sources.ts` | 网页全文提取、摘要源一键/自动抓全文与同 ID 版本无损升级 |
+| `src/core/safe-markdown.ts` / `src/core/annotations.ts` / `src/ui/immersive-reader.ts` | 零 `innerHTML` GFM 表格渲染、W3C 划词高亮/边注与真全屏沉浸阅读器 |
+| `src/core/youtube-subtitles.ts` / `src/plugin/yt-dlp-bridge.ts` | YouTube 封面按需播放与 InnerTube / `yt-dlp` / 本地字幕三级降级 |
+| `src/core/reader-chat.ts` / `src/core/model-presets.ts` | `openai-chat` / `anthropic-messages` / `gemini-content` 三协议与 8 家预设 |
+| `src/core/reading-card.ts` / `src/core/wiki-fusion.ts` / `src/core/vault-notes.ts` | 干净原生 Markdown 精读卡、多页主题 Wiki 融合与 Vault 路径隔离 |
+| `src/core/discovery-v2.ts` / `src/core/github-teardown.ts` | 跨界发现 2.0 与基于固定 Commit 源码证据的 GitHub 拆解 2.0 |
+| `src/ui/workbench-v2.ts` / `src/plugin/v2-host.ts` / `src/plugin/main.ts` | 原生单行顶栏 4 视图工作台、4 组卡片式设置页与 5 个命令面板入口 |
+
+---
+
+## 可选伴侣服务与 0.23/0.24 历史管道架构
+
+> 以下章节保留用于说明**可选的自建伴侣采集服务（`src/server`）**以及 0.23/0.24 既有外部语料与旧版管道的详细边界。v1.0.0 新用户默认无需启用此部分。
+
+### 0.23 的桌面语料存储
 
 ReadingLibrary、探索日志与 RAW 接续由同一个存储接口承载。选择外部位置后，DiskArchive 绑定物理 Vault、语料目录和子库身份；不同磁盘语料目录各自缓存，不重定向已发起的操作。原件只创建，正文修改使用预期内容校验。旧阅读目录可通过切回设置访问，版本升级不搬迁旧文件。语料盘需要支持硬链接和重命名，例如 Windows NTFS。
 
